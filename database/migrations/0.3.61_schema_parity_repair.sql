@@ -1,0 +1,10 @@
+-- vpn-cabinet: schema-parity-repair-v1
+--
+-- REG-02 forward-only repair. UpdateService recognizes the marker above and
+-- delegates to SchemaParityRepair so SQLite can perform metadata-driven table
+-- rebuilds inside one transaction. The handler verifies source/target row
+-- counts, foreign-key compatibility and PRAGMA foreign_key_check before commit.
+--
+-- MySQL/MariaDB follows a separate targeted ALTER TABLE path for the missing
+-- constraints and heartbeat index; it never uses SQLite table rename/rebuild.
+-- Rerunning this migration is safe: an already-canonical schema is a no-op.

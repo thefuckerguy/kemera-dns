@@ -1,0 +1,79 @@
+name: Build tagged VPN Cabinet release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      min_app_version:
+        description: Oldest application version accepted by this update
+        required: true
+        default: '0.3.42'
+
+permissions:
+  contents: read
+
+jobs:
+  tagged-release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: curl, fileinfo, json, mbstring, openssl, pdo, pdo_sqlite, sodium, zip
+          coverage: none
+      - name: Verify tag, canonical versions and clean source
+        shell: bash
+        run: |
+          set -euo pipefail
+          app_version="$(tr -d '\r\n' < VERSION)"
+          schema_version="$(tr -d '\r\n' < SCHEMA_VERSION)"
+          if [[ "${GITHUB_REF_TYPE:-}" == tag && "${GITHUB_REF_NAME}" != "v${app_version}" ]]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match VERSION ${app_version}" >&2
+            exit 1
+          fi
+          latest_schema="$(find database/migrations -maxdepth 1 -type f -name '*.sql' -printf '%f\n' | sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+)_.*/\1/' | sort -V | tail -1)"
+          if [[ "$latest_schema" != "$schema_version" ]]; then
+            echo "SCHEMA_VERSION ${schema_version} does not match latest migration ${latest_schema}" >&2
+            exit 1
+          fi
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
+      - name: Run mandatory SQLite release gate
+        run: php tests/release-gate.php --target=sqlite
+      - name: Materialize offline signing key
+        shell: bash
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.VPN_CABINET_RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$RELEASE_SIGNING_KEY"
+          umask 077
+          printf '%s' "$RELEASE_SIGNING_KEY" > "$RUNNER_TEMP/vpn-cabinet-release.key"
+      - name: Build signed canonical release
+        shell: bash
+        env:
+          UPDATE_SIGNING_KEY_ID: ${{ vars.VPN_CABINET_RELEASE_KEY_ID }}
+          MIN_APP_VERSION: ${{ inputs.min_app_version || '0.3.42' }}
+        run: |
+          set -euo pipefail
+          app_version="$(tr -d '\r\n' < VERSION)"
+          php bin/make-update.php \
+            . \
+            "$RUNNER_TEMP/vpn-cabinet-update-${app_version}.zip" \
+            "$MIN_APP_VERSION" \
+            "$UPDATE_SIGNING_KEY_ID" \
+            "$RUNNER_TEMP/vpn-cabinet-release.key"
+          sha256sum "$RUNNER_TEMP/vpn-cabinet-update-${app_version}.zip" > "$RUNNER_TEMP/vpn-cabinet-update-${app_version}.zip.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vpn-cabinet-${{ github.ref_name }}
+          path: |
+            ${{ runner.temp }}/vpn-cabinet-update-*.zip
+            ${{ runner.temp }}/vpn-cabinet-update-*.zip.sha256
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,919 @@
+-- Exact database/schema.sql extracted from the original 0.3.42 release archive.
+SET NAMES utf8mb4;
+
+CREATE TABLE IF NOT EXISTS admins (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    username VARCHAR(64) NOT NULL UNIQUE,
+    password_hash VARCHAR(255) NOT NULL,
+    display_name VARCHAR(120) NOT NULL,
+    role ENUM('owner', 'operator') NOT NULL DEFAULT 'operator',
+    is_active TINYINT(1) NOT NULL DEFAULT 1,
+    last_login_at DATETIME NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS admin_permissions (
+    admin_id BIGINT UNSIGNED NOT NULL,
+    section_key VARCHAR(32) NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (admin_id, section_key),
+    CONSTRAINT fk_admin_permission_admin FOREIGN KEY (admin_id) REFERENCES admins(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS support_faq_categories (
+    code VARCHAR(32) PRIMARY KEY,
+    title VARCHAR(190) NOT NULL,
+    sort_order INT NOT NULL DEFAULT 100,
+    is_active TINYINT(1) NOT NULL DEFAULT 1,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS support_faq_items (
+    code VARCHAR(32) PRIMARY KEY,
+    category_code VARCHAR(32) NOT NULL,
+    question VARCHAR(255) NOT NULL,
+    answer TEXT NOT NULL,
+    sort_order INT NOT NULL DEFAULT 100,
+    is_active TINYINT(1) NOT NULL DEFAULT 1,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_faq_category_order (category_code, sort_order),
+    CONSTRAINT fk_faq_item_category FOREIGN KEY (category_code) REFERENCES support_faq_categories(code) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS bot_menu_buttons (
+    id CHAR(36) PRIMARY KEY,
+    menu_type ENUM('inline','reply') NOT NULL,
+    `row_number` INT UNSIGNED NOT NULL DEFAULT 1,
+    `column_number` INT UNSIGNED NOT NULL DEFAULT 1,
+    label VARCHAR(64) NOT NULL,
+    emoji VARCHAR(16) NULL,
+    custom_emoji_id VARCHAR(64) NULL,
+    button_style ENUM('default','primary','success','danger') NOT NULL DEFAULT 'default',
+    action_type ENUM('callback','url') NOT NULL DEFAULT 'callback',
+    action_value VARCHAR(700) NOT NULL,
+    is_active TINYINT(1) NOT NULL DEFAULT 1,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_bot_menu_order (menu_type, `row_number`, `column_number`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+CREATE TABLE IF NOT EXISTS users (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    telegram_id BIGINT NOT NULL UNIQUE,
+    username VARCHAR(64) NULL,
+    first_name VARCHAR(120) NULL,
+    last_name VARCHAR(120) NULL,
+    email VARCHAR(190) NULL,
+    email_verified_at DATETIME NULL,
+    tag VARCHAR(120) NULL,
+    language_code VARCHAR(12) NULL,
+    bot_state VARCHAR(64) NULL,
+    bot_state_data JSON NULL,
+    is_blocked TINYINT(1) NOT NULL DEFAULT 0,
+    last_seen_at DATETIME NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_users_email (email),
+    INDEX idx_users_last_seen (last_seen_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS bot_access_checks (
+    user_id BIGINT UNSIGNED PRIMARY KEY,
+    gate_hash CHAR(64) NOT NULL,
+    captcha_token VARCHAR(32) NULL,
+    captcha_answer_hash CHAR(64) NULL,
+    captcha_question VARCHAR(64) NULL,
+    captcha_options_json JSON NULL,
+    captcha_expires_at DATETIME NULL,
+    captcha_failed_attempts SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+    captcha_locked_until DATETIME NULL,
+    captcha_passed_at DATETIME NULL,
+    subscription_passed_at DATETIME NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_bot_access_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS plans (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    code VARCHAR(64) NOT NULL UNIQUE,
+    name VARCHAR(120) NOT NULL,
+    description TEXT NULL,
+    duration_days INT UNSIGNED NOT NULL,
+    price_rub DECIMAL(12,2) NOT NULL DEFAULT 0,
+    price_crypto DECIMAL(20,8) NOT NULL DEFAULT 0,
+    crypto_asset VARCHAR(16) NOT NULL DEFAULT 'USDT',
+    device_limit SMALLINT UNSIGNED NOT NULL DEFAULT 1,
+    traffic_gb INT UNSIGNED NOT NULL DEFAULT 0,
+    device_addon_enabled TINYINT(1) NOT NULL DEFAULT 0,
+    device_price_rub DECIMAL(12,2) NOT NULL DEFAULT 0,
+    device_price_crypto DECIMAL(20,8) NOT NULL DEFAULT 0,
+    traffic_addon_enabled TINYINT(1) NOT NULL DEFAULT 0,
+    traffic_package_gb INT UNSIGNED NOT NULL DEFAULT 0,
+    traffic_price_rub DECIMAL(12,2) NOT NULL DEFAULT 0,
+    traffic_price_crypto DECIMAL(20,8) NOT NULL DEFAULT 0,
+    traffic_reset_enabled TINYINT(1) NOT NULL DEFAULT 0,
+    traffic_reset_price_rub DECIMAL(12,2) NOT NULL DEFAULT 0,
+    traffic_reset_price_crypto DECIMAL(20,8) NOT NULL DEFAULT 0,
+    auto_traffic_reset TINYINT(1) NOT NULL DEFAULT 0,
+    traffic_reset_interval_days SMALLINT UNSIGNED NOT NULL DEFAULT 30,
+    auto_demo_enabled TINYINT(1) NOT NULL DEFAULT 0,
+    demo_duration_days SMALLINT UNSIGNED NOT NULL DEFAULT 1,
+    show_keys TINYINT(1) NOT NULL DEFAULT 0,
+    is_active TINYINT(1) NOT NULL DEFAULT 1,
+    sort_order INT NOT NULL DEFAULT 100,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_plans_active_sort (is_active, sort_order)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS subscription_notes (
+    id CHAR(36) PRIMARY KEY,
+    plan_id BIGINT UNSIGNED NULL,
+    title VARCHAR(160) NOT NULL,
+    body TEXT NOT NULL,
+    is_active TINYINT(1) NOT NULL DEFAULT 1,
+    sort_order INT NOT NULL DEFAULT 100,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_subscription_notes_plan_active (plan_id, is_active, sort_order),
+    CONSTRAINT fk_subscription_note_plan FOREIGN KEY (plan_id) REFERENCES plans(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS plan_periods (
+    period_key CHAR(36) PRIMARY KEY,
+    plan_id BIGINT UNSIGNED NOT NULL,
+    period_type ENUM('purchase','renewal') NOT NULL,
+    duration_days INT UNSIGNED NOT NULL,
+    price_rub DECIMAL(12,2) NOT NULL DEFAULT 0,
+    price_crypto DECIMAL(20,8) NOT NULL DEFAULT 0,
+    crypto_asset VARCHAR(16) NOT NULL DEFAULT 'USDT',
+    is_free TINYINT(1) NOT NULL DEFAULT 0,
+    sort_order INT NOT NULL DEFAULT 100,
+    is_active TINYINT(1) NOT NULL DEFAULT 1,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_plan_period_duration (plan_id, period_type, duration_days),
+    INDEX idx_plan_periods_plan_type (plan_id, period_type, is_active, sort_order),
+    CONSTRAINT fk_plan_periods_plan FOREIGN KEY (plan_id) REFERENCES plans(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS vpn_nodes (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(120) NOT NULL,
+    base_url VARCHAR(500) NOT NULL,
+    api_mode ENUM('auto', 'token', 'login') NOT NULL DEFAULT 'auto',
+    api_token_encrypted TEXT NULL,
+    username_encrypted TEXT NULL,
+    password_encrypted TEXT NULL,
+    subscription_url_template VARCHAR(700) NULL,
+    verify_tls TINYINT(1) NOT NULL DEFAULT 1,
+    is_active TINYINT(1) NOT NULL DEFAULT 1,
+    last_check_status VARCHAR(32) NULL,
+    last_check_message TEXT NULL,
+    last_checked_at DATETIME NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS vpn_node_settings (
+    node_id BIGINT UNSIGNED PRIMARY KEY,
+    vpn_flow VARCHAR(64) NOT NULL DEFAULT '',
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_vpn_node_settings_node FOREIGN KEY (node_id) REFERENCES vpn_nodes(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS vpn_inbounds (
+    node_id BIGINT UNSIGNED NOT NULL,
+    inbound_id BIGINT NOT NULL,
+    source_name VARCHAR(255) NOT NULL,
+    display_name VARCHAR(255) NULL,
+    protocol VARCHAR(32) NOT NULL,
+    port INT NOT NULL DEFAULT 0,
+    is_available TINYINT(1) NOT NULL DEFAULT 1,
+    last_seen_at DATETIME NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (node_id, inbound_id),
+    CONSTRAINT fk_vpn_inbounds_node FOREIGN KEY (node_id) REFERENCES vpn_nodes(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS vpn_inbound_order (
+    node_id BIGINT UNSIGNED NOT NULL,
+    inbound_id BIGINT NOT NULL,
+    sort_order INT NOT NULL DEFAULT 100,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (node_id, inbound_id),
+    CONSTRAINT fk_vpn_inbound_order_inbound FOREIGN KEY (node_id, inbound_id) REFERENCES vpn_inbounds(node_id, inbound_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS referral_campaigns (
+    id CHAR(36) PRIMARY KEY,
+    owner_user_id BIGINT UNSIGNED NOT NULL,
+    name VARCHAR(190) NOT NULL,
+    code VARCHAR(32) NOT NULL UNIQUE,
+    is_active TINYINT(1) NOT NULL DEFAULT 1,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_referral_campaigns_owner (owner_user_id),
+    CONSTRAINT fk_referral_campaigns_owner FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS referral_attributions (
+    user_id BIGINT UNSIGNED PRIMARY KEY,
+    campaign_id CHAR(36) NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_referral_attributions_campaign (campaign_id),
+    CONSTRAINT fk_referral_attributions_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_referral_attributions_campaign FOREIGN KEY (campaign_id) REFERENCES referral_campaigns(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS referral_profiles (
+    user_id BIGINT UNSIGNED PRIMARY KEY,
+    commission_percent DECIMAL(5,2) NOT NULL DEFAULT 10,
+    balance_rub DECIMAL(14,2) NOT NULL DEFAULT 0,
+    referral_code VARCHAR(32) NOT NULL UNIQUE,
+    is_enabled TINYINT(1) NOT NULL DEFAULT 1,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_referral_profiles_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS plan_targets (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    plan_id BIGINT UNSIGNED NOT NULL,
+    node_id BIGINT UNSIGNED NOT NULL,
+    inbound_ids JSON NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_plan_target_node (plan_id, node_id),
+    CONSTRAINT fk_plan_targets_plan FOREIGN KEY (plan_id) REFERENCES plans(id) ON DELETE CASCADE,
+    CONSTRAINT fk_plan_targets_node FOREIGN KEY (node_id) REFERENCES vpn_nodes(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS orders (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    public_id CHAR(36) NOT NULL UNIQUE,
+    user_id BIGINT UNSIGNED NOT NULL,
+    plan_id BIGINT UNSIGNED NOT NULL,
+    provider ENUM('cryptopay', 'yookassa') NOT NULL,
+    amount DECIMAL(20,8) NOT NULL,
+    currency VARCHAR(16) NOT NULL,
+    status ENUM('creating', 'pending', 'paid', 'canceled', 'failed', 'refunded') NOT NULL DEFAULT 'creating',
+    external_id VARCHAR(190) NULL,
+    payment_url TEXT NULL,
+    idempotency_key CHAR(36) NOT NULL,
+    provider_payload JSON NULL,
+    error_message TEXT NULL,
+    paid_at DATETIME NULL,
+    expires_at DATETIME NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_orders_provider_external (provider, external_id),
+    INDEX idx_orders_user_created (user_id, created_at),
+    INDEX idx_orders_status_expires (status, expires_at),
+    CONSTRAINT fk_orders_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_orders_plan FOREIGN KEY (plan_id) REFERENCES plans(id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS order_plan_periods (
+    order_id BIGINT UNSIGNED PRIMARY KEY,
+    period_key CHAR(36) NULL,
+    duration_days INT UNSIGNED NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_order_plan_periods_order FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
+    CONSTRAINT fk_order_plan_periods_period FOREIGN KEY (period_key) REFERENCES plan_periods(period_key) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS referral_commissions (
+    order_id BIGINT UNSIGNED PRIMARY KEY,
+    campaign_id CHAR(36) NOT NULL,
+    partner_user_id BIGINT UNSIGNED NOT NULL,
+    referred_user_id BIGINT UNSIGNED NOT NULL,
+    amount_rub DECIMAL(14,2) NOT NULL DEFAULT 0,
+    commission_percent DECIMAL(5,2) NOT NULL DEFAULT 0,
+    status VARCHAR(24) NOT NULL DEFAULT 'credited',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_referral_commissions_partner (partner_user_id, created_at),
+    CONSTRAINT fk_referral_commissions_order FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
+    CONSTRAINT fk_referral_commissions_campaign FOREIGN KEY (campaign_id) REFERENCES referral_campaigns(id) ON DELETE CASCADE,
+    CONSTRAINT fk_referral_commissions_partner FOREIGN KEY (partner_user_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_referral_commissions_referred FOREIGN KEY (referred_user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS referral_payout_accounts (
+    user_id BIGINT UNSIGNED PRIMARY KEY,
+    phone VARCHAR(32) NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_referral_payout_account_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS referral_withdrawals (
+    id CHAR(36) PRIMARY KEY,
+    user_id BIGINT UNSIGNED NOT NULL,
+    amount_rub DECIMAL(14,2) NOT NULL,
+    phone VARCHAR(32) NOT NULL,
+    status VARCHAR(24) NOT NULL DEFAULT 'pending',
+    processed_by_admin_id BIGINT UNSIGNED NULL,
+    requested_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    processed_at DATETIME NULL,
+    admin_comment VARCHAR(500) NULL,
+    INDEX idx_referral_withdrawals_status (status, requested_at),
+    INDEX idx_referral_withdrawals_user (user_id, requested_at),
+    CONSTRAINT fk_referral_withdrawal_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_referral_withdrawal_admin FOREIGN KEY (processed_by_admin_id) REFERENCES admins(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS referral_balance_transactions (
+    id CHAR(36) PRIMARY KEY,
+    user_id BIGINT UNSIGNED NOT NULL,
+    order_id BIGINT UNSIGNED NULL UNIQUE,
+    withdrawal_id CHAR(36) NULL,
+    transaction_type VARCHAR(32) NOT NULL,
+    amount_rub DECIMAL(14,2) NOT NULL,
+    note VARCHAR(500) NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_referral_balance_transactions_user (user_id, created_at),
+    CONSTRAINT fk_referral_balance_transaction_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_referral_balance_transaction_order FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE SET NULL,
+    CONSTRAINT fk_referral_balance_transaction_withdrawal FOREIGN KEY (withdrawal_id) REFERENCES referral_withdrawals(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS subscriptions (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT UNSIGNED NOT NULL,
+    plan_id BIGINT UNSIGNED NOT NULL,
+    source_order_id BIGINT UNSIGNED NOT NULL UNIQUE,
+    status ENUM('provisioning', 'active', 'suspended', 'expired', 'error') NOT NULL DEFAULT 'provisioning',
+    subscription_token CHAR(64) NOT NULL UNIQUE,
+    device_limit SMALLINT UNSIGNED NOT NULL,
+    traffic_gb INT UNSIGNED NOT NULL DEFAULT 0,
+    show_keys TINYINT(1) NOT NULL DEFAULT 0,
+    starts_at DATETIME NOT NULL,
+    expires_at DATETIME NOT NULL,
+    provisioned_at DATETIME NULL,
+    last_error TEXT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_subscriptions_user_status (user_id, status),
+    INDEX idx_subscriptions_expiry (status, expires_at),
+    CONSTRAINT fk_subscriptions_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_subscriptions_plan FOREIGN KEY (plan_id) REFERENCES plans(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_subscriptions_order FOREIGN KEY (source_order_id) REFERENCES orders(id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS subscription_tombstones (
+    subscription_token VARCHAR(190) PRIMARY KEY,
+    plan_name VARCHAR(190) NULL,
+    deleted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS subscription_names (
+    subscription_id BIGINT UNSIGNED PRIMARY KEY,
+    user_id BIGINT UNSIGNED NOT NULL,
+    display_name VARCHAR(80) NOT NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_subscription_names_subscription FOREIGN KEY (subscription_id) REFERENCES subscriptions(id) ON DELETE CASCADE,
+    CONSTRAINT fk_subscription_names_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS subscription_reminders (
+    subscription_id BIGINT UNSIGNED NOT NULL,
+    reminder_days SMALLINT UNSIGNED NOT NULL,
+    expires_at DATETIME NOT NULL,
+    status VARCHAR(16) NOT NULL DEFAULT 'processing',
+    attempts SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+    telegram_message_id BIGINT NULL,
+    error_message TEXT NULL,
+    sent_at DATETIME NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (subscription_id, reminder_days, expires_at),
+    INDEX idx_subscription_reminders_status (status, updated_at),
+    CONSTRAINT fk_subscription_reminders_subscription FOREIGN KEY (subscription_id) REFERENCES subscriptions(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS vpn_accesses (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    subscription_id BIGINT UNSIGNED NOT NULL,
+    node_id BIGINT UNSIGNED NOT NULL,
+    client_email VARCHAR(190) NOT NULL,
+    client_uuid CHAR(36) NOT NULL,
+    sub_id VARCHAR(64) NOT NULL,
+    inbound_ids JSON NOT NULL,
+    remote_subscription_url TEXT NULL,
+    raw_links JSON NULL,
+    remote_payload JSON NULL,
+    status ENUM('pending', 'active', 'disabled', 'error') NOT NULL DEFAULT 'pending',
+    last_error TEXT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_access_subscription_node (subscription_id, node_id),
+    INDEX idx_access_client_email (client_email),
+    CONSTRAINT fk_access_subscription FOREIGN KEY (subscription_id) REFERENCES subscriptions(id) ON DELETE CASCADE,
+    CONSTRAINT fk_access_node FOREIGN KEY (node_id) REFERENCES vpn_nodes(id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS device_registrations (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    subscription_id BIGINT UNSIGNED NOT NULL,
+    fingerprint_hash CHAR(64) NOT NULL,
+    label VARCHAR(190) NULL,
+    user_agent VARCHAR(500) NULL,
+    ip_address VARCHAR(64) NULL,
+    first_seen_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_seen_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_device_subscription_fingerprint (subscription_id, fingerprint_hash),
+    INDEX idx_device_last_seen (last_seen_at),
+    CONSTRAINT fk_device_subscription FOREIGN KEY (subscription_id) REFERENCES subscriptions(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS vpn_connection_activity (
+    access_id BIGINT UNSIGNED PRIMARY KEY,
+    subscription_id BIGINT UNSIGNED NOT NULL,
+    node_id BIGINT UNSIGNED NOT NULL,
+    client_email VARCHAR(190) NOT NULL,
+    is_online TINYINT(1) NOT NULL DEFAULT 0,
+    last_online_at DATETIME NULL,
+    upload_bytes BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    download_bytes BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    active_ip_count SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+    ip_limit_usable TINYINT(1) NULL,
+    risk_level VARCHAR(16) NOT NULL DEFAULT 'none',
+    risk_reason VARCHAR(500) NULL,
+    synced_at DATETIME NULL,
+    last_error TEXT NULL,
+    INDEX idx_connection_activity_subscription (subscription_id),
+    INDEX idx_connection_activity_online (is_online, last_online_at),
+    CONSTRAINT fk_connection_activity_access FOREIGN KEY (access_id) REFERENCES vpn_accesses(id) ON DELETE CASCADE,
+    CONSTRAINT fk_connection_activity_subscription FOREIGN KEY (subscription_id) REFERENCES subscriptions(id) ON DELETE CASCADE,
+    CONSTRAINT fk_connection_activity_node FOREIGN KEY (node_id) REFERENCES vpn_nodes(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS vpn_connection_ips (
+    access_id BIGINT UNSIGNED NOT NULL,
+    ip_address VARCHAR(64) NOT NULL,
+    first_seen_at DATETIME NOT NULL,
+    last_seen_at DATETIME NOT NULL,
+    is_active TINYINT(1) NOT NULL DEFAULT 1,
+    PRIMARY KEY (access_id, ip_address),
+    INDEX idx_connection_ips_active (is_active, last_seen_at),
+    CONSTRAINT fk_connection_ips_access FOREIGN KEY (access_id) REFERENCES vpn_accesses(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS tickets (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    public_id CHAR(12) NOT NULL UNIQUE,
+    user_id BIGINT UNSIGNED NOT NULL,
+    subject VARCHAR(190) NOT NULL,
+    status ENUM('open', 'waiting_user', 'waiting_support', 'closed') NOT NULL DEFAULT 'open',
+    priority ENUM('low', 'normal', 'high') NOT NULL DEFAULT 'normal',
+    forum_topic_id BIGINT NULL,
+    closed_at DATETIME NULL,
+    last_message_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_tickets_user_status (user_id, status),
+    INDEX idx_tickets_status_last (status, last_message_at),
+    INDEX idx_tickets_forum_topic (forum_topic_id),
+    CONSTRAINT fk_tickets_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS ticket_messages (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    ticket_id BIGINT UNSIGNED NOT NULL,
+    sender_type ENUM('user', 'operator', 'system') NOT NULL,
+    user_id BIGINT UNSIGNED NULL,
+    admin_id BIGINT UNSIGNED NULL,
+    body TEXT NULL,
+    content_type VARCHAR(32) NOT NULL DEFAULT 'text',
+    telegram_message_id BIGINT NULL,
+    forum_message_id BIGINT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_ticket_messages_ticket (ticket_id, id),
+    CONSTRAINT fk_ticket_messages_ticket FOREIGN KEY (ticket_id) REFERENCES tickets(id) ON DELETE CASCADE,
+    CONSTRAINT fk_ticket_messages_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL,
+    CONSTRAINT fk_ticket_messages_admin FOREIGN KEY (admin_id) REFERENCES admins(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS ticket_message_replies (
+    message_id BIGINT UNSIGNED PRIMARY KEY,
+    reply_to_message_id BIGINT UNSIGNED NOT NULL,
+    CONSTRAINT fk_ticket_reply_message FOREIGN KEY (message_id) REFERENCES ticket_messages(id) ON DELETE CASCADE,
+    CONSTRAINT fk_ticket_reply_target FOREIGN KEY (reply_to_message_id) REFERENCES ticket_messages(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS ticket_read_state (
+    ticket_id BIGINT UNSIGNED PRIMARY KEY,
+    admin_read_message_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    user_read_message_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_ticket_read_state FOREIGN KEY (ticket_id) REFERENCES tickets(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS reply_templates (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    code VARCHAR(64) NOT NULL UNIQUE,
+    title VARCHAR(190) NOT NULL,
+    body TEXT NOT NULL,
+    is_active TINYINT(1) NOT NULL DEFAULT 1,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS instructions (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    slug VARCHAR(120) NOT NULL UNIQUE,
+    title VARCHAR(190) NOT NULL,
+    summary VARCHAR(500) NULL,
+    body TEXT NOT NULL,
+    is_active TINYINT(1) NOT NULL DEFAULT 1,
+    sort_order INT NOT NULL DEFAULT 100,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_instructions_active_sort (is_active, sort_order)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS login_tokens (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT UNSIGNED NOT NULL,
+    token_hash CHAR(64) NOT NULL UNIQUE,
+    expires_at DATETIME NOT NULL,
+    used_at DATETIME NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_login_tokens_expiry (expires_at),
+    CONSTRAINT fk_login_tokens_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS telegram_link_tokens (
+    token_hash CHAR(64) PRIMARY KEY,
+    user_id BIGINT UNSIGNED NOT NULL,
+    expires_at DATETIME NOT NULL,
+    used_at DATETIME NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_telegram_link_tokens_user (user_id, expires_at),
+    CONSTRAINT fk_telegram_link_tokens_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS jobs (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    type VARCHAR(64) NOT NULL,
+    payload JSON NOT NULL,
+    dedupe_key VARCHAR(190) NULL UNIQUE,
+    status ENUM('pending', 'processing', 'done', 'failed') NOT NULL DEFAULT 'pending',
+    attempts SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+    available_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    locked_at DATETIME NULL,
+    last_error TEXT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_jobs_pick (status, available_at, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS webhook_events (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    provider VARCHAR(32) NOT NULL,
+    event_key VARCHAR(190) NOT NULL,
+    payload JSON NULL,
+    processed_at DATETIME NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_webhook_event (provider, event_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS audit_log (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    admin_id BIGINT UNSIGNED NULL,
+    user_id BIGINT UNSIGNED NULL,
+    action VARCHAR(120) NOT NULL,
+    entity_type VARCHAR(64) NULL,
+    entity_id VARCHAR(64) NULL,
+    context JSON NULL,
+    ip_address VARCHAR(64) NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_audit_created (created_at),
+    CONSTRAINT fk_audit_admin FOREIGN KEY (admin_id) REFERENCES admins(id) ON DELETE SET NULL,
+    CONSTRAINT fk_audit_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS broadcasts (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    admin_id BIGINT UNSIGNED NOT NULL,
+    title VARCHAR(190) NOT NULL,
+    message TEXT NOT NULL,
+    media_type VARCHAR(16) NULL,
+    media_filename VARCHAR(190) NULL,
+    channel_chat_id VARCHAR(64) NULL,
+    channel_status VARCHAR(16) NOT NULL DEFAULT 'none',
+    channel_message_id BIGINT NULL,
+    channel_error TEXT NULL,
+    buttons_json JSON NULL,
+    repeat_interval_hours INT UNSIGNED NOT NULL DEFAULT 0,
+    repeat_until DATETIME NULL,
+    repeat_count INT UNSIGNED NOT NULL DEFAULT 0,
+    audience ENUM('all', 'active', 'expired') NOT NULL DEFAULT 'all',
+    status ENUM('draft', 'queued', 'sending', 'sent', 'canceled', 'error') NOT NULL DEFAULT 'draft',
+    total_count INT UNSIGNED NOT NULL DEFAULT 0,
+    sent_count INT UNSIGNED NOT NULL DEFAULT 0,
+    failed_count INT UNSIGNED NOT NULL DEFAULT 0,
+    scheduled_at DATETIME NULL,
+    started_at DATETIME NULL,
+    finished_at DATETIME NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_broadcast_status_schedule (status, scheduled_at),
+    CONSTRAINT fk_broadcast_admin FOREIGN KEY (admin_id) REFERENCES admins(id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS broadcast_deliveries (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    broadcast_id BIGINT UNSIGNED NOT NULL,
+    user_id BIGINT UNSIGNED NOT NULL,
+    status ENUM('pending', 'sent', 'failed') NOT NULL DEFAULT 'pending',
+    attempts SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+    telegram_message_id BIGINT NULL,
+    error_message TEXT NULL,
+    sent_at DATETIME NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_broadcast_delivery (broadcast_id, user_id),
+    INDEX idx_broadcast_delivery_pick (broadcast_id, status, id),
+    CONSTRAINT fk_delivery_broadcast FOREIGN KEY (broadcast_id) REFERENCES broadcasts(id) ON DELETE CASCADE,
+    CONSTRAINT fk_delivery_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS app_updates (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    admin_id BIGINT UNSIGNED NOT NULL,
+    version VARCHAR(64) NOT NULL,
+    previous_version VARCHAR(64) NOT NULL,
+    archive_name VARCHAR(255) NOT NULL,
+    archive_sha256 CHAR(64) NOT NULL,
+    status ENUM('uploaded', 'validated', 'installing', 'installed', 'rolled_back', 'failed') NOT NULL,
+    manifest JSON NULL,
+    backup_path TEXT NULL,
+    error_message TEXT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    installed_at DATETIME NULL,
+    CONSTRAINT fk_update_admin FOREIGN KEY (admin_id) REFERENCES admins(id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS system_settings (
+    setting_key VARCHAR(120) PRIMARY KEY,
+    value_encrypted TEXT NULL,
+    is_secret TINYINT(1) NOT NULL DEFAULT 0,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS promo_codes (
+    code VARCHAR(32) PRIMARY KEY,
+    plan_id BIGINT UNSIGNED NOT NULL,
+    duration_days INT UNSIGNED NOT NULL,
+    max_uses INT UNSIGNED NOT NULL DEFAULT 1,
+    used_count INT UNSIGNED NOT NULL DEFAULT 0,
+    is_active TINYINT(1) NOT NULL DEFAULT 1,
+    expires_at DATETIME NULL,
+    created_by BIGINT UNSIGNED NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_promo_plan FOREIGN KEY (plan_id) REFERENCES plans(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_promo_admin FOREIGN KEY (created_by) REFERENCES admins(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS promo_redemptions (
+    promo_code VARCHAR(32) NOT NULL,
+    user_id BIGINT UNSIGNED NOT NULL,
+    order_id BIGINT UNSIGNED NULL,
+    subscription_id BIGINT UNSIGNED NULL,
+    status VARCHAR(24) NOT NULL DEFAULT 'processing',
+    error_message TEXT NULL,
+    redeemed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (promo_code, user_id),
+    CONSTRAINT fk_redemption_promo FOREIGN KEY (promo_code) REFERENCES promo_codes(code) ON DELETE RESTRICT,
+    CONSTRAINT fk_redemption_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_redemption_order FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE SET NULL,
+    CONSTRAINT fk_redemption_subscription FOREIGN KEY (subscription_id) REFERENCES subscriptions(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS email_accounts (
+    email VARCHAR(190) PRIMARY KEY,
+    user_id BIGINT UNSIGNED NOT NULL UNIQUE,
+    password_hash VARCHAR(255) NOT NULL,
+    verified_at DATETIME NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_email_account_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS email_verification_codes (
+    email VARCHAR(190) NOT NULL,
+    purpose VARCHAR(24) NOT NULL,
+    code_hash CHAR(64) NOT NULL,
+    payload TEXT NOT NULL,
+    attempts INT UNSIGNED NOT NULL DEFAULT 0,
+    expires_at DATETIME NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (email, purpose)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS auto_demo_grants (
+    user_id BIGINT UNSIGNED PRIMARY KEY,
+    subscription_id BIGINT UNSIGNED NULL,
+    status VARCHAR(24) NOT NULL DEFAULT 'processing',
+    error_message TEXT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_demo_grant_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_demo_grant_subscription FOREIGN KEY (subscription_id) REFERENCES subscriptions(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS device_upgrade_orders (
+    public_id CHAR(36) PRIMARY KEY,
+    user_id BIGINT UNSIGNED NOT NULL,
+    subscription_id BIGINT UNSIGNED NOT NULL,
+    provider VARCHAR(24) NOT NULL,
+    quantity SMALLINT UNSIGNED NOT NULL,
+    target_limit SMALLINT UNSIGNED NOT NULL,
+    amount DECIMAL(20,8) NOT NULL,
+    currency VARCHAR(16) NOT NULL,
+    status VARCHAR(24) NOT NULL DEFAULT 'creating',
+    external_id VARCHAR(190) NULL UNIQUE,
+    payment_url TEXT NULL,
+    idempotency_key CHAR(36) NOT NULL,
+    provider_payload JSON NULL,
+    error_message TEXT NULL,
+    paid_at DATETIME NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_device_upgrade_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_device_upgrade_subscription FOREIGN KEY (subscription_id) REFERENCES subscriptions(id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS traffic_addon_orders (
+    public_id CHAR(36) PRIMARY KEY,
+    user_id BIGINT UNSIGNED NOT NULL,
+    subscription_id BIGINT UNSIGNED NOT NULL,
+    plan_id BIGINT UNSIGNED NOT NULL,
+    addon_type VARCHAR(24) NOT NULL,
+    provider VARCHAR(24) NOT NULL,
+    quantity SMALLINT UNSIGNED NOT NULL DEFAULT 1,
+    unit_gb INT UNSIGNED NOT NULL DEFAULT 0,
+    target_traffic_gb INT UNSIGNED NULL,
+    amount DECIMAL(20,8) NOT NULL,
+    currency VARCHAR(16) NOT NULL,
+    status VARCHAR(24) NOT NULL DEFAULT 'creating',
+    external_id VARCHAR(190) NULL,
+    payment_url TEXT NULL,
+    idempotency_key CHAR(36) NOT NULL,
+    provider_payload JSON NULL,
+    error_message TEXT NULL,
+    paid_at DATETIME NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_traffic_addon_external (provider, external_id),
+    CONSTRAINT fk_traffic_addon_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_traffic_addon_subscription FOREIGN KEY (subscription_id) REFERENCES subscriptions(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_traffic_addon_plan FOREIGN KEY (plan_id) REFERENCES plans(id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS subscription_traffic_reset_state (
+    subscription_id BIGINT UNSIGNED PRIMARY KEY,
+    next_reset_at DATETIME NOT NULL,
+    last_reset_at DATETIME NULL,
+    last_attempt_at DATETIME NULL,
+    error_message TEXT NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_traffic_reset_subscription FOREIGN KEY (subscription_id) REFERENCES subscriptions(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS subscription_renewal_orders (
+    public_id CHAR(36) PRIMARY KEY,
+    user_id BIGINT UNSIGNED NOT NULL,
+    subscription_id BIGINT UNSIGNED NULL,
+    plan_id BIGINT UNSIGNED NOT NULL,
+    provider VARCHAR(24) NOT NULL,
+    duration_days INT UNSIGNED NOT NULL,
+    amount DECIMAL(20,8) NOT NULL,
+    currency VARCHAR(16) NOT NULL,
+    status VARCHAR(24) NOT NULL DEFAULT 'creating',
+    external_id VARCHAR(190) NULL,
+    payment_url TEXT NULL,
+    idempotency_key CHAR(36) NOT NULL,
+    target_expires_at DATETIME NULL,
+    provider_payload JSON NULL,
+    error_message TEXT NULL,
+    paid_at DATETIME NULL,
+    expires_at DATETIME NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_subscription_renewal_external (provider, external_id),
+    CONSTRAINT fk_subscription_renewal_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_subscription_renewal_subscription FOREIGN KEY (subscription_id) REFERENCES subscriptions(id) ON DELETE SET NULL,
+    CONSTRAINT fk_subscription_renewal_plan FOREIGN KEY (plan_id) REFERENCES plans(id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS catalog_products (
+    code VARCHAR(64) PRIMARY KEY,
+    name VARCHAR(190) NOT NULL,
+    description TEXT NULL,
+    item_type ENUM('service','product') NOT NULL DEFAULT 'service',
+    price_rub DECIMAL(12,2) NOT NULL DEFAULT 0,
+    price_crypto DECIMAL(20,8) NOT NULL DEFAULT 0,
+    crypto_asset VARCHAR(16) NOT NULL DEFAULT 'USDT',
+    is_active TINYINT(1) NOT NULL DEFAULT 1,
+    sort_order INT NOT NULL DEFAULT 100,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS catalog_orders (
+    public_id CHAR(36) PRIMARY KEY,
+    user_id BIGINT UNSIGNED NOT NULL,
+    product_code VARCHAR(64) NOT NULL,
+    provider VARCHAR(24) NOT NULL,
+    amount DECIMAL(20,8) NOT NULL,
+    currency VARCHAR(16) NOT NULL,
+    status VARCHAR(24) NOT NULL DEFAULT 'creating',
+    external_id VARCHAR(190) NULL UNIQUE,
+    payment_url TEXT NULL,
+    idempotency_key CHAR(36) NOT NULL,
+    provider_payload JSON NULL,
+    ticket_id BIGINT UNSIGNED NULL,
+    error_message TEXT NULL,
+    paid_at DATETIME NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_catalog_order_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_catalog_order_product FOREIGN KEY (product_code) REFERENCES catalog_products(code) ON DELETE RESTRICT,
+    CONSTRAINT fk_catalog_order_ticket FOREIGN KEY (ticket_id) REFERENCES tickets(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS backup_records (
+    id CHAR(36) PRIMARY KEY,
+    backup_type VARCHAR(24) NOT NULL,
+    status VARCHAR(24) NOT NULL DEFAULT 'created',
+    filename VARCHAR(255) NOT NULL,
+    storage_path TEXT NULL,
+    size_bytes BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    sha256 CHAR(64) NOT NULL,
+    telegram_chat_id VARCHAR(64) NULL,
+    telegram_message_id BIGINT NULL,
+    error_message TEXT NULL,
+    created_by_admin_id BIGINT UNSIGNED NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    sent_at DATETIME NULL,
+    INDEX idx_backup_records_created (created_at),
+    CONSTRAINT fk_backup_record_admin FOREIGN KEY (created_by_admin_id) REFERENCES admins(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS legacy_imports (
+    id CHAR(36) PRIMARY KEY,
+    admin_id BIGINT UNSIGNED NULL,
+    source_hash CHAR(64) NOT NULL UNIQUE,
+    archive_name VARCHAR(255) NOT NULL,
+    archive_path TEXT NULL,
+    database_path TEXT NULL,
+    status VARCHAR(24) NOT NULL DEFAULT 'analyzed',
+    selected_plan_id BIGINT UNSIGNED NULL,
+    summary_json JSON NULL,
+    result_json JSON NULL,
+    error_message TEXT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    completed_at DATETIME NULL,
+    INDEX idx_legacy_imports_created (created_at),
+    CONSTRAINT fk_legacy_import_admin FOREIGN KEY (admin_id) REFERENCES admins(id) ON DELETE SET NULL,
+    CONSTRAINT fk_legacy_import_plan FOREIGN KEY (selected_plan_id) REFERENCES plans(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS legacy_import_users (
+    import_id CHAR(36) NOT NULL,
+    telegram_id BIGINT NOT NULL,
+    user_id BIGINT UNSIGNED NOT NULL,
+    plan_id BIGINT UNSIGNED NOT NULL,
+    subscription_id BIGINT UNSIGNED NULL,
+    outcome VARCHAR(32) NOT NULL,
+    balance_imported DECIMAL(14,2) NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (import_id, telegram_id),
+    CONSTRAINT fk_legacy_import_user_import FOREIGN KEY (import_id) REFERENCES legacy_imports(id) ON DELETE CASCADE,
+    CONSTRAINT fk_legacy_import_user_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_legacy_import_user_plan FOREIGN KEY (plan_id) REFERENCES plans(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_legacy_import_user_subscription FOREIGN KEY (subscription_id) REFERENCES subscriptions(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS legacy_referral_accruals (
+    import_id CHAR(36) NOT NULL,
+    source_row_id BIGINT NOT NULL,
+    partner_user_id BIGINT UNSIGNED NOT NULL,
+    payer_user_id BIGINT UNSIGNED NULL,
+    payer_telegram_id BIGINT NULL,
+    payment_id VARCHAR(190) NULL,
+    amount_rub DECIMAL(14,2) NOT NULL DEFAULT 0,
+    commission_percent DECIMAL(5,2) NOT NULL DEFAULT 0,
+    bonus_rub DECIMAL(14,2) NOT NULL DEFAULT 0,
+    comment TEXT NULL,
+    accrued_at DATETIME NULL,
+    PRIMARY KEY (import_id, source_row_id),
+    INDEX idx_legacy_accrual_partner (partner_user_id, accrued_at),
+    CONSTRAINT fk_legacy_accrual_import FOREIGN KEY (import_id) REFERENCES legacy_imports(id) ON DELETE CASCADE,
+    CONSTRAINT fk_legacy_accrual_partner FOREIGN KEY (partner_user_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_legacy_accrual_payer FOREIGN KEY (payer_user_id) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

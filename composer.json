@@ -1,0 +1,45 @@
+{
+  "name": "private/vpn-cabinet",
+  "description": "PHP Telegram bot and web cabinet for selling 3X-UI VPN access",
+  "type": "project",
+  "license": "proprietary",
+  "require": {
+    "php": ">=8.2 <8.4",
+    "ext-curl": "*",
+    "ext-json": "*",
+    "ext-mbstring": "*",
+    "ext-openssl": "*",
+    "ext-pdo": "*",
+    "ext-pdo_sqlite": "*",
+    "ext-sodium": "*",
+    "ext-zip": "*"
+  },
+  "suggest": {
+    "ext-pdo_mysql": "Required only for the advanced MySQL installation mode"
+  },
+  "autoload": {
+    "psr-4": {
+      "Vpn\\Cabinet\\": "src/"
+    }
+  },
+  "scripts": {
+    "test": "@php tests/release-gate.php --target=sqlite",
+    "test:release": "@php bin/release-check.php",
+    "test:gate-sqlite": "@php tests/release-gate.php --target=sqlite",
+    "test:gate-mysql": "@php tests/release-gate.php --target=mysql",
+    "test:http": "@php tests/run-suite.php --suite=http",
+    "test:payments": "@php tests/run-suite.php --suite=payments",
+    "test:recurring": "@php tests/run-suite.php --suite=recurring",
+    "test:finance": "@php tests/run-suite.php --suite=finance",
+    "test:three-x-ui": "@php tests/run-suite.php --suite=three_x_ui",
+    "test:zip": "@php tests/run-suite.php --suite=zip",
+    "test:support": "@php tests/run-suite.php --suite=support",
+    "test:security": "@php tests/run-suite.php --suite=security",
+    "test:observability": "@php tests/run-suite.php --suite=observability",
+    "test:product": "@php tests/run-suite.php --suite=product",
+    "test:subscriptions": "@php tests/run-suite.php --suite=subscriptions",
+    "test:concurrency": "@php tests/run-suite.php --suite=concurrency",
+    "test:sqlite": "@php tests/run-suite.php --suite=db_sqlite",
+    "test:mysql": "@php tests/run-suite.php --suite=db_mysql"
+  }
+}

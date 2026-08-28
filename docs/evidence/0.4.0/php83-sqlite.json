@@ -1,0 +1,222 @@
+{
+    "schema": 1,
+    "generated_at": "2026-08-28T19:53:08+00:00",
+    "target": "sqlite",
+    "php": "8.3.31",
+    "supported_php": [
+        "8.2",
+        "8.3"
+    ],
+    "manifest": {
+        "path": "tests/mandatory-suites.json",
+        "sha256": "c1cf6e357d06f37b405bd66159a36a047d83d3fcb22c72ff23b0178220e73b96"
+    },
+    "database": null,
+    "checks": [
+        {
+            "name": "manifest",
+            "status": "passed",
+            "duration": 2.0e-6,
+            "message": "15 mandatory suites, 16 critical domains"
+        },
+        {
+            "name": "php-runtime",
+            "status": "passed",
+            "duration": 1.0e-6,
+            "message": "PHP 8.3.31"
+        },
+        {
+            "name": "required-extensions",
+            "status": "passed",
+            "duration": 1.1e-5,
+            "message": "curl, fileinfo, json, mbstring, openssl, pdo, pdo_sqlite, sodium, zip"
+        },
+        {
+            "name": "php-lint",
+            "status": "passed",
+            "duration": 7.748229,
+            "message": "273 PHP files"
+        }
+    ],
+    "suites": [
+        {
+            "suite": "http",
+            "tests": 5,
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "duration": 3.161111,
+            "xfailed": 0,
+            "xpassed": 0,
+            "status": "passed",
+            "process_exit_code": 0
+        },
+        {
+            "suite": "payments",
+            "tests": 20,
+            "passed": 20,
+            "failed": 0,
+            "skipped": 0,
+            "duration": 0.562388,
+            "xfailed": 0,
+            "xpassed": 0,
+            "status": "passed",
+            "process_exit_code": 0
+        },
+        {
+            "suite": "recurring",
+            "tests": 16,
+            "passed": 16,
+            "failed": 0,
+            "skipped": 0,
+            "duration": 0.515991,
+            "xfailed": 0,
+            "xpassed": 0,
+            "status": "passed",
+            "process_exit_code": 0
+        },
+        {
+            "suite": "finance",
+            "tests": 8,
+            "passed": 8,
+            "failed": 0,
+            "skipped": 0,
+            "duration": 0.270073,
+            "xfailed": 0,
+            "xpassed": 0,
+            "status": "passed",
+            "process_exit_code": 0
+        },
+        {
+            "suite": "three_x_ui",
+            "tests": 11,
+            "passed": 11,
+            "failed": 0,
+            "skipped": 0,
+            "duration": 0.1301,
+            "xfailed": 0,
+            "xpassed": 0,
+            "status": "passed",
+            "process_exit_code": 0
+        },
+        {
+            "suite": "zip",
+            "tests": 48,
+            "passed": 48,
+            "failed": 0,
+            "skipped": 0,
+            "duration": 4.69431,
+            "xfailed": 0,
+            "xpassed": 0,
+            "status": "passed",
+            "process_exit_code": 0
+        },
+        {
+            "suite": "concurrency",
+            "tests": 21,
+            "passed": 21,
+            "failed": 0,
+            "skipped": 0,
+            "duration": 2.484944,
+            "xfailed": 0,
+            "xpassed": 0,
+            "status": "passed",
+            "process_exit_code": 0
+        },
+        {
+            "suite": "telegram",
+            "tests": 9,
+            "passed": 9,
+            "failed": 0,
+            "skipped": 0,
+            "duration": 0.810164,
+            "xfailed": 0,
+            "xpassed": 0,
+            "status": "passed",
+            "process_exit_code": 0
+        },
+        {
+            "suite": "support",
+            "tests": 9,
+            "passed": 9,
+            "failed": 0,
+            "skipped": 0,
+            "duration": 0.24633,
+            "xfailed": 0,
+            "xpassed": 0,
+            "status": "passed",
+            "process_exit_code": 0
+        },
+        {
+            "suite": "security",
+            "tests": 7,
+            "passed": 7,
+            "failed": 0,
+            "skipped": 0,
+            "duration": 2.905812,
+            "xfailed": 0,
+            "xpassed": 0,
+            "status": "passed",
+            "process_exit_code": 0
+        },
+        {
+            "suite": "observability",
+            "tests": 5,
+            "passed": 5,
+            "failed": 0,
+            "skipped": 0,
+            "duration": 0.081923,
+            "xfailed": 0,
+            "xpassed": 0,
+            "status": "passed",
+            "process_exit_code": 0
+        },
+        {
+            "suite": "product",
+            "tests": 11,
+            "passed": 11,
+            "failed": 0,
+            "skipped": 0,
+            "duration": 0.299289,
+            "xfailed": 0,
+            "xpassed": 0,
+            "status": "passed",
+            "process_exit_code": 0
+        },
+        {
+            "suite": "subscriptions",
+            "tests": 6,
+            "passed": 6,
+            "failed": 0,
+            "skipped": 0,
+            "duration": 0.074705,
+            "xfailed": 0,
+            "xpassed": 0,
+            "status": "passed",
+            "process_exit_code": 0
+        },
+        {
+            "suite": "db_sqlite",
+            "tests": 22,
+            "passed": 22,
+            "failed": 0,
+            "skipped": 0,
+            "duration": 1.399139,
+            "xfailed": 0,
+            "xpassed": 0,
+            "status": "passed",
+            "process_exit_code": 0
+        }
+    ],
+    "totals": {
+        "suites": 14,
+        "tests": 198,
+        "passed": 198,
+        "failed": 0,
+        "skipped": 0,
+        "duration": 17.636279,
+        "not_run": 0
+    },
+    "duration": 25.936464,
+    "status": "passed"
+}

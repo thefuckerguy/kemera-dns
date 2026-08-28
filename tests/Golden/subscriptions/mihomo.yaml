@@ -1,0 +1,54 @@
+mixed-port: 7890
+allow-lan: false
+mode: "rule"
+log-level: "info"
+proxies:
+  - name: "Preview VLESS"
+    type: "vless"
+    server: "vless.example.test"
+    port: 443
+    udp: true
+    uuid: "00000000-0000-4000-8000-000000000018"
+    encryption: "none"
+    network: "tcp"
+    tls: true
+    servername: "www.example.test"
+    client-fingerprint: "chrome"
+    reality-opts:
+      public-key: "preview-public-key"
+      short-id: "0123456789abcdef"
+  - name: "Preview Trojan"
+    type: "trojan"
+    server: "trojan.example.test"
+    port: 443
+    udp: true
+    password: "preview-password"
+    network: "grpc"
+    tls: true
+    servername: "trojan.example.test"
+    grpc-opts:
+      grpc-service-name: "preview"
+  - name: "Preview VMess"
+    type: "vmess"
+    server: "vmess.example.test"
+    port: 8443
+    udp: true
+    uuid: "00000000-0000-4000-8000-000000000018"
+    alterId: 0
+    cipher: "auto"
+    network: "ws"
+    tls: true
+    servername: "vmess.example.test"
+    ws-opts:
+      path: "/preview"
+      headers:
+        Host: "cdn.example.test"
+proxy-groups:
+  - name: "PROXY"
+    type: "select"
+    proxies:
+      - "Preview VLESS"
+      - "Preview Trojan"
+      - "Preview VMess"
+rules:
+  - "MATCH,PROXY"

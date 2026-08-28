@@ -1,0 +1,161 @@
+{
+  "schema": 1,
+  "supported_php": [
+    "8.2",
+    "8.3"
+  ],
+  "required_domains": [
+    "auth",
+    "rbac",
+    "database",
+    "migrations",
+    "payments",
+    "webhook",
+    "provisioning",
+    "revoke",
+    "telegram",
+    "zip_updater",
+    "backup_import",
+    "support",
+    "observability",
+    "product",
+    "subscriptions",
+    "recurring_billing"
+  ],
+  "targets": {
+    "sqlite": {
+      "required_extensions": [
+        "curl",
+        "fileinfo",
+        "json",
+        "mbstring",
+        "openssl",
+        "pdo",
+        "pdo_sqlite",
+        "sodium",
+        "zip"
+      ],
+      "requires_database_service": false
+    },
+    "mysql": {
+      "required_extensions": [
+        "json",
+        "mbstring",
+        "openssl",
+        "pdo",
+        "pdo_mysql"
+      ],
+      "requires_database_service": true
+    }
+  },
+  "database_matrix": [
+    {
+      "name": "mariadb",
+      "label": "MariaDB 11.4.12",
+      "image": "mariadb:11.4.12",
+      "family": "mariadb",
+      "version": "11.4.12",
+      "port": 3307
+    },
+    {
+      "name": "mysql",
+      "label": "MySQL 8.4.11",
+      "image": "mysql:8.4.11",
+      "family": "mysql",
+      "version": "8.4.11",
+      "port": 3308
+    }
+  ],
+  "suites": [
+    {
+      "name": "http",
+      "targets": ["sqlite"],
+      "registration_files": ["http"],
+      "domains": ["auth", "rbac", "webhook", "observability"]
+    },
+    {
+      "name": "payments",
+      "targets": ["sqlite"],
+      "registration_files": ["payments"],
+      "domains": ["payments", "webhook", "recurring_billing"]
+    },
+    {
+      "name": "recurring",
+      "targets": ["sqlite"],
+      "registration_files": ["recurring"],
+      "domains": ["payments", "webhook", "recurring_billing"]
+    },
+    {
+      "name": "finance",
+      "targets": ["sqlite"],
+      "registration_files": ["finance"],
+      "domains": ["payments", "recurring_billing"]
+    },
+    {
+      "name": "three_x_ui",
+      "targets": ["sqlite"],
+      "registration_files": ["three_x_ui"],
+      "domains": ["provisioning", "revoke"]
+    },
+    {
+      "name": "zip",
+      "targets": ["sqlite"],
+      "registration_files": ["zip"],
+      "domains": ["zip_updater", "backup_import"]
+    },
+    {
+      "name": "concurrency",
+      "targets": ["sqlite"],
+      "registration_files": ["concurrency"],
+      "domains": ["payments", "webhook", "provisioning", "revoke", "support", "product", "recurring_billing"]
+    },
+    {
+      "name": "telegram",
+      "targets": ["sqlite"],
+      "registration_files": ["telegram"],
+      "domains": ["telegram", "support"]
+    },
+    {
+      "name": "support",
+      "targets": ["sqlite"],
+      "registration_files": ["support"],
+      "domains": ["support"]
+    },
+    {
+      "name": "security",
+      "targets": ["sqlite"],
+      "registration_files": ["security"],
+      "domains": ["auth", "rbac"]
+    },
+    {
+      "name": "observability",
+      "targets": ["sqlite"],
+      "registration_files": ["observability"],
+      "domains": ["observability"]
+    },
+    {
+      "name": "product",
+      "targets": ["sqlite"],
+      "registration_files": ["product"],
+      "domains": ["product"]
+    },
+    {
+      "name": "subscriptions",
+      "targets": ["sqlite"],
+      "registration_files": ["subscriptions"],
+      "domains": ["subscriptions"]
+    },
+    {
+      "name": "db_sqlite",
+      "targets": ["sqlite"],
+      "registration_files": ["db_sqlite"],
+      "domains": ["database", "migrations", "payments", "webhook", "provisioning", "revoke", "support", "observability", "product", "subscriptions", "recurring_billing"]
+    },
+    {
+      "name": "db_mysql",
+      "targets": ["mysql"],
+      "registration_files": ["db_mysql", "db_mysql_critical"],
+      "domains": ["database", "migrations", "payments", "webhook", "provisioning", "revoke", "support", "observability", "product", "subscriptions", "recurring_billing"]
+    }
+  ]
+}

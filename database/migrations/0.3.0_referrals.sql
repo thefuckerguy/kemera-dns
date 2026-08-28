@@ -1,0 +1,44 @@
+CREATE TABLE IF NOT EXISTS referral_campaigns (
+    id VARCHAR(36) PRIMARY KEY,
+    owner_user_id BIGINT UNSIGNED NOT NULL,
+    name VARCHAR(190) NOT NULL,
+    code VARCHAR(32) NOT NULL UNIQUE,
+    is_active TINYINT(1) NOT NULL DEFAULT 1,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS referral_attributions (
+    user_id BIGINT UNSIGNED PRIMARY KEY,
+    campaign_id VARCHAR(36) NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (campaign_id) REFERENCES referral_campaigns(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS referral_profiles (
+    user_id BIGINT UNSIGNED PRIMARY KEY,
+    commission_percent DECIMAL(5,2) NOT NULL DEFAULT 10,
+    balance_rub DECIMAL(14,2) NOT NULL DEFAULT 0,
+    referral_code VARCHAR(32) NOT NULL UNIQUE,
+    is_enabled TINYINT(1) NOT NULL DEFAULT 1,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS referral_commissions (
+    order_id BIGINT UNSIGNED PRIMARY KEY,
+    campaign_id VARCHAR(36) NOT NULL,
+    partner_user_id BIGINT UNSIGNED NOT NULL,
+    referred_user_id BIGINT UNSIGNED NOT NULL,
+    amount_rub DECIMAL(14,2) NOT NULL DEFAULT 0,
+    commission_percent DECIMAL(5,2) NOT NULL DEFAULT 0,
+    status VARCHAR(24) NOT NULL DEFAULT 'credited',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
+    FOREIGN KEY (campaign_id) REFERENCES referral_campaigns(id) ON DELETE CASCADE,
+    FOREIGN KEY (partner_user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (referred_user_id) REFERENCES users(id) ON DELETE CASCADE
+);

@@ -1,0 +1,21 @@
+CREATE TABLE IF NOT EXISTS subscription_renewal_orders (
+    public_id VARCHAR(36) NOT NULL PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    subscription_id BIGINT NULL,
+    plan_id BIGINT NOT NULL,
+    provider VARCHAR(24) NOT NULL,
+    duration_days INTEGER NOT NULL,
+    amount DECIMAL(20,8) NOT NULL,
+    currency VARCHAR(16) NOT NULL,
+    status VARCHAR(24) NOT NULL DEFAULT 'creating',
+    external_id VARCHAR(190) NULL,
+    payment_url TEXT NULL,
+    idempotency_key VARCHAR(36) NOT NULL,
+    target_expires_at DATETIME NULL,
+    provider_payload TEXT NULL,
+    error_message TEXT NULL,
+    paid_at DATETIME NULL,
+    expires_at DATETIME NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (provider, external_id)
+);

@@ -1,0 +1,4 @@
+ALTER TABLE broadcasts ADD COLUMN buttons_json TEXT NULL;
+ALTER TABLE broadcasts ADD COLUMN repeat_interval_hours INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE broadcasts ADD COLUMN repeat_until DATETIME NULL;
+ALTER TABLE broadcasts ADD COLUMN repeat_count INTEGER NOT NULL DEFAULT 0;

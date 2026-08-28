@@ -1,0 +1,107 @@
+{
+    "log": {
+        "loglevel": "warning"
+    },
+    "inbounds": [
+        {
+            "listen": "127.0.0.1",
+            "port": 10808,
+            "protocol": "socks",
+            "tag": "socks-in",
+            "settings": {
+                "auth": "noauth",
+                "udp": true
+            }
+        }
+    ],
+    "outbounds": [
+        {
+            "protocol": "vless",
+            "tag": "proxy-1",
+            "settings": {
+                "address": "vless.example.test",
+                "port": 443,
+                "id": "00000000-0000-4000-8000-000000000018",
+                "encryption": "none"
+            },
+            "streamSettings": {
+                "method": "raw",
+                "security": "reality",
+                "realitySettings": {
+                    "serverName": "www.example.test",
+                    "fingerprint": "chrome",
+                    "password": "preview-public-key",
+                    "shortId": "0123456789abcdef"
+                }
+            }
+        },
+        {
+            "protocol": "trojan",
+            "tag": "proxy-2",
+            "settings": {
+                "address": "trojan.example.test",
+                "port": 443,
+                "password": "preview-password"
+            },
+            "streamSettings": {
+                "method": "grpc",
+                "security": "tls",
+                "tlsSettings": {
+                    "serverName": "trojan.example.test"
+                },
+                "grpcSettings": {
+                    "serviceName": "preview"
+                }
+            }
+        },
+        {
+            "protocol": "vmess",
+            "tag": "proxy-3",
+            "settings": {
+                "address": "vmess.example.test",
+                "port": 8443,
+                "id": "00000000-0000-4000-8000-000000000018",
+                "security": "auto"
+            },
+            "streamSettings": {
+                "method": "websocket",
+                "security": "tls",
+                "tlsSettings": {
+                    "serverName": "vmess.example.test"
+                },
+                "wsSettings": {
+                    "path": "/preview",
+                    "host": "cdn.example.test"
+                }
+            }
+        },
+        {
+            "protocol": "freedom",
+            "tag": "direct",
+            "settings": {}
+        }
+    ],
+    "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+            {
+                "type": "field",
+                "inboundTag": [
+                    "socks-in"
+                ],
+                "balancerTag": "subscription-balancer"
+            }
+        ],
+        "balancers": [
+            {
+                "tag": "subscription-balancer",
+                "selector": [
+                    "proxy-"
+                ],
+                "strategy": {
+                    "type": "random"
+                }
+            }
+        ]
+    }
+}

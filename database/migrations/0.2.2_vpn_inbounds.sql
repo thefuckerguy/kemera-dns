@@ -1,0 +1,16 @@
+CREATE TABLE IF NOT EXISTS vpn_inbounds (
+    node_id BIGINT UNSIGNED NOT NULL,
+    inbound_id BIGINT NOT NULL,
+    source_name VARCHAR(255) NOT NULL,
+    display_name VARCHAR(255) NULL,
+    protocol VARCHAR(32) NOT NULL,
+    port INT NOT NULL DEFAULT 0,
+    is_available TINYINT(1) NOT NULL DEFAULT 1,
+    last_seen_at DATETIME NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (node_id, inbound_id),
+    FOREIGN KEY (node_id) REFERENCES vpn_nodes(id) ON DELETE CASCADE
+);
+
+ALTER TABLE users ADD COLUMN tag VARCHAR(120) NULL;

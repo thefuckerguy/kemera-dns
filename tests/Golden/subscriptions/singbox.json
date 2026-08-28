@@ -1,0 +1,93 @@
+{
+    "log": {
+        "level": "warn"
+    },
+    "inbounds": [
+        {
+            "type": "mixed",
+            "tag": "mixed-in",
+            "listen": "127.0.0.1",
+            "listen_port": 2080
+        }
+    ],
+    "outbounds": [
+        {
+            "type": "selector",
+            "tag": "proxy",
+            "outbounds": [
+                "proxy-1",
+                "proxy-2",
+                "proxy-3"
+            ],
+            "default": "proxy-1"
+        },
+        {
+            "type": "vless",
+            "tag": "proxy-1",
+            "server": "vless.example.test",
+            "server_port": 443,
+            "uuid": "00000000-0000-4000-8000-000000000018",
+            "packet_encoding": "xudp",
+            "tls": {
+                "enabled": true,
+                "server_name": "www.example.test",
+                "insecure": false,
+                "utls": {
+                    "enabled": true,
+                    "fingerprint": "chrome"
+                },
+                "reality": {
+                    "enabled": true,
+                    "public_key": "preview-public-key",
+                    "short_id": "0123456789abcdef"
+                }
+            }
+        },
+        {
+            "type": "trojan",
+            "tag": "proxy-2",
+            "server": "trojan.example.test",
+            "server_port": 443,
+            "password": "preview-password",
+            "tls": {
+                "enabled": true,
+                "server_name": "trojan.example.test",
+                "insecure": false
+            },
+            "transport": {
+                "type": "grpc",
+                "service_name": "preview"
+            }
+        },
+        {
+            "type": "vmess",
+            "tag": "proxy-3",
+            "server": "vmess.example.test",
+            "server_port": 8443,
+            "uuid": "00000000-0000-4000-8000-000000000018",
+            "security": "auto",
+            "alter_id": 0,
+            "tls": {
+                "enabled": true,
+                "server_name": "vmess.example.test",
+                "insecure": false
+            },
+            "transport": {
+                "type": "ws",
+                "path": "/preview",
+                "headers": {
+                    "Host": "cdn.example.test"
+                }
+            }
+        },
+        {
+            "type": "direct",
+            "tag": "direct"
+        }
+    ],
+    "route": {
+        "rules": [],
+        "final": "proxy",
+        "auto_detect_interface": true
+    }
+}

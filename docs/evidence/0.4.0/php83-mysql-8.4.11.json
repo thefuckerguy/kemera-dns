@@ -1,0 +1,77 @@
+{
+    "schema": 1,
+    "generated_at": "2026-08-28T19:57:46+00:00",
+    "target": "mysql",
+    "php": "8.3.31",
+    "supported_php": [
+        "8.2",
+        "8.3"
+    ],
+    "manifest": {
+        "path": "tests/mandatory-suites.json",
+        "sha256": "c1cf6e357d06f37b405bd66159a36a047d83d3fcb22c72ff23b0178220e73b96"
+    },
+    "database": {
+        "family": "mysql",
+        "version": "8.4.11",
+        "host": "127.0.0.1",
+        "port": 3308
+    },
+    "checks": [
+        {
+            "name": "manifest",
+            "status": "passed",
+            "duration": 2.0e-6,
+            "message": "15 mandatory suites, 16 critical domains"
+        },
+        {
+            "name": "php-runtime",
+            "status": "passed",
+            "duration": 1.0e-6,
+            "message": "PHP 8.3.31"
+        },
+        {
+            "name": "required-extensions",
+            "status": "passed",
+            "duration": 9.0e-6,
+            "message": "json, mbstring, openssl, pdo, pdo_mysql"
+        },
+        {
+            "name": "php-lint",
+            "status": "passed",
+            "duration": 7.796814,
+            "message": "273 PHP files"
+        },
+        {
+            "name": "database-service",
+            "status": "passed",
+            "duration": 0.005372,
+            "message": "mysql 8.4.11"
+        }
+    ],
+    "suites": [
+        {
+            "suite": "db_mysql",
+            "tests": 25,
+            "passed": 25,
+            "failed": 0,
+            "skipped": 0,
+            "duration": 14.474072,
+            "xfailed": 0,
+            "xpassed": 0,
+            "status": "passed",
+            "process_exit_code": 0
+        }
+    ],
+    "totals": {
+        "suites": 1,
+        "tests": 25,
+        "passed": 25,
+        "failed": 0,
+        "skipped": 0,
+        "duration": 14.474072,
+        "not_run": 0
+    },
+    "duration": 25.167773,
+    "status": "passed"
+}

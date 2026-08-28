@@ -1,0 +1,135 @@
+name: VPN Cabinet mandatory release gate
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  manifest:
+    name: Resolve authoritative release matrix
+    runs-on: ubuntu-24.04
+    outputs:
+      php: ${{ steps.matrix.outputs.php }}
+      database: ${{ steps.matrix.outputs.database }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          coverage: none
+      - id: matrix
+        name: Read tests/mandatory-suites.json
+        run: |
+          echo "php=$(php tests/release-gate.php --print-matrix=php)" >> "$GITHUB_OUTPUT"
+          echo "database=$(php tests/release-gate.php --print-matrix=database)" >> "$GITHUB_OUTPUT"
+
+  sqlite-mandatory:
+    name: PHP ${{ matrix.php }} / SQLite / mandatory suites
+    needs: manifest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ${{ fromJSON(needs.manifest.outputs.php) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: curl, fileinfo, json, mbstring, openssl, pdo, pdo_sqlite, sodium, zip
+          coverage: none
+      - name: Run authoritative SQLite release gate with outbound network blocked
+        run: bash tests/ci/offline-firewall.sh bash tests/ci/run-sqlite.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-gate-php${{ matrix.php }}-sqlite
+          path: |
+            build/junit/*.xml
+            build/reports/**/*.json
+            build/reports/**/*.txt
+          if-no-files-found: error
+
+  mysql-family-mandatory:
+    name: PHP ${{ matrix.php }} / ${{ matrix.database.label }} / mandatory DB suite
+    needs: manifest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ${{ fromJSON(needs.manifest.outputs.php) }}
+        database: ${{ fromJSON(needs.manifest.outputs.database) }}
+    services:
+      database:
+        image: ${{ matrix.database.image }}
+        env:
+          MARIADB_DATABASE: vpn_cabinet_test
+          MARIADB_USER: vpn_test
+          MARIADB_PASSWORD: synthetic-db-password
+          MARIADB_ROOT_PASSWORD: synthetic-root-password
+          MARIADB_ROOT_HOST: '%'
+          MYSQL_DATABASE: vpn_cabinet_test
+          MYSQL_USER: vpn_test
+          MYSQL_PASSWORD: synthetic-db-password
+          MYSQL_ROOT_PASSWORD: synthetic-root-password
+          MYSQL_ROOT_HOST: '%'
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="if command -v mariadb-admin >/dev/null; then mariadb-admin ping -h 127.0.0.1 -u vpn_test --password=synthetic-db-password; else mysqladmin ping -h 127.0.0.1 -u vpn_test --password=synthetic-db-password; fi"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=30
+    env:
+      TEST_MYSQL_HOST: 127.0.0.1
+      TEST_MYSQL_PORT: '3306'
+      TEST_MYSQL_DATABASE: vpn_cabinet_test
+      TEST_MYSQL_USERNAME: vpn_test
+      TEST_MYSQL_PASSWORD: synthetic-db-password
+      TEST_MYSQL_ADMIN_USERNAME: root
+      TEST_MYSQL_ADMIN_PASSWORD: synthetic-root-password
+      TEST_MYSQL_EXPECTED_FAMILY: ${{ matrix.database.family }}
+      TEST_MYSQL_EXPECTED_VERSION: ${{ matrix.database.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: json, mbstring, openssl, pdo, pdo_mysql
+          coverage: none
+      - name: Run authoritative database release gate with outbound network blocked
+        run: bash tests/ci/offline-firewall.sh bash tests/ci/run-mysql.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-gate-php${{ matrix.php }}-${{ matrix.database.name }}
+          path: |
+            build/junit/*.xml
+            build/junit/*.log
+            build/reports/**/*.json
+            build/reports/**/*.txt
+          if-no-files-found: error
+
+  release-gate:
+    name: Full release matrix passed
+    if: always()
+    needs: [manifest, sqlite-mandatory, mysql-family-mandatory]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require every mandatory matrix cell
+        env:
+          MANIFEST_RESULT: ${{ needs.manifest.result }}
+          SQLITE_RESULT: ${{ needs.sqlite-mandatory.result }}
+          MYSQL_RESULT: ${{ needs.mysql-family-mandatory.result }}
+        run: |
+          if [[ "$MANIFEST_RESULT" != success || "$SQLITE_RESULT" != success || "$MYSQL_RESULT" != success ]]; then
+            echo "Mandatory release matrix failed: manifest=$MANIFEST_RESULT sqlite=$SQLITE_RESULT mysql=$MYSQL_RESULT" >&2
+            exit 1
+          fi
+          echo "Mandatory release matrix passed."

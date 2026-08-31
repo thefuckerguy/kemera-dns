@@ -1,91 +1,54 @@
-# Database runtime release proof for 0.4.0
+# Database runtime proof for the mandatory release gate
 
-Date: 2026-08-28
+## Source of truth
 
-This is current runtime evidence for the release-candidate tree. All databases
-were disposable local Docker services; all credentials and external provider
-transports were synthetic. No production service, credential or user data was
-used.
+Current release evidence is `build/release-gate.json`, generated for one exact
+commit/tree by the mandatory matrix. Counts and runtime patch versions are read
+from that file and are intentionally not copied into this document.
 
-## Exact runtimes and results
+The JSON files under `docs/evidence/0.4.0/` predate mandatory tree identity.
+They may document earlier diagnostic runs, but cannot authorize a release and
+must not be combined with reports from another commit.
 
-| PHP | Database runtime | Mandatory result | Evidence |
-| --- | --- | --- | --- |
-| 8.2.32 | SQLite (`pdo_sqlite`) | 198 PASS / 0 FAIL / 0 SKIP | `docs/evidence/0.4.0/php82-sqlite.json` |
-| 8.3.31 | SQLite (`pdo_sqlite`) | 198 PASS / 0 FAIL / 0 SKIP | `docs/evidence/0.4.0/php83-sqlite.json` |
-| 8.2.32 | MySQL 8.4.11 | 25 PASS / 0 FAIL / 0 SKIP | `docs/evidence/0.4.0/php82-mysql-8.4.11.json` |
-| 8.3.31 | MySQL 8.4.11 | 25 PASS / 0 FAIL / 0 SKIP | `docs/evidence/0.4.0/php83-mysql-8.4.11.json` |
-| 8.2.32 | MariaDB 11.4.12 | 25 PASS / 0 FAIL / 0 SKIP | `docs/evidence/0.4.0/php82-mariadb-11.4.12.json` |
-| 8.3.31 | MariaDB 11.4.12 | 25 PASS / 0 FAIL / 0 SKIP | `docs/evidence/0.4.0/php83-mariadb-11.4.12.json` |
+## Disposable database profiles
 
-The exact Docker images were:
-
-- `mysql:8.4.11@sha256:b3b90af2a6552ae30c266fdb7d5dd55f3afb72404bb78d37fe8a23eb857fd3fb`;
-- `mariadb:11.4.12@sha256:4f1d8d202fcf7bcb3902f63af09f9c1a050c2922a89652f22abaec0d4f015e83`.
-
-Missing DB configuration or a mismatched runtime identity fails the mandatory
-preflight. It is not represented as a skipped test.
-
-## Fresh and upgrade contracts
-
-On both MySQL 8.4.11 and MariaDB 11.4.12 the suite:
-
-1. creates an isolated physical database;
-2. loads the canonical current schema and seed;
-3. repeats current initialization;
-4. verifies InnoDB tables, foreign keys, indexes, defaults, nullability,
-   charset/collation and transaction isolation;
-5. creates a separate database from the packaged 0.3.42 schema and seed;
-6. applies the complete ordered migration chain twice;
-7. compares the upgraded database with a fresh current database by normalized
-   business schema semantics.
-
-The first real MySQL 8.4.11 run exposed unquoted reserved identifiers in
-`0.3.23_referral_balance.sql`. The migration now quotes `row_number` and
-`column_number`; the full chain and repeated initialization subsequently pass
-on both engines and both PHP versions.
-
-## Critical process concurrency
-
-Every server-engine run uses independent PHP processes and independent PDO
-connections. It covers duplicate webhook, parallel device add-ons, parallel
-traffic add-ons, two renewals, renewal plus promo, parallel provisioning,
-parallel revoke, webhook stale lease, duplicate Telegram update, broadcast
-worker claim, ticket close/reply, duplicate recurring-billing cron and import
-claim. The SQLite mandatory gate retains the corresponding fake/lock contract
-coverage but is not used as a substitute for InnoDB concurrency.
-
-## Deadlock and retry exhaustion
-
-The InnoDB contract deliberately takes row locks in inverse order from two
-processes and observes a real retryable deadlock. A second deterministic
-lock-wait scenario holds a row longer than `innodb_lock_wait_timeout` and
-verifies:
-
-- recognition of the retryable concurrency error;
-- rollback of every failed attempt;
-- exactly three attempts (initial plus two retries);
-- no duplicate business increment;
-- durable `retry_exhausted` state with SQLSTATE and driver code 1205.
-
-## SQL business parity
-
-The contract compares SQLite, MySQL and MariaDB by normalized invariants rather
-than raw SQL text: transaction and isolation behavior, UNIQUE and foreign-key
-enforcement, decimal/money representation, nullability, defaults, datetime
-precision, affected-row CAS and case/collation behavior. Engine-specific money
-representation remains explicit: server databases use native DECIMAL strings,
-while SQLite uses dynamic NUMERIC storage.
-
-## Reproduction
-
-The canonical service wrapper reads exact versions from
-`tests/mandatory-suites.json`:
+`compose.test-databases.yml` exposes independent profiles with clean-environment
+defaults validated against `tests/mandatory-suites.json`:
 
 ```bash
+docker compose -f compose.test-databases.yml --profile mysql config
+docker compose -f compose.test-databases.yml --profile mariadb config
+
 bash tests/ci/run-database-compose.sh mysql
 bash tests/ci/run-database-compose.sh mariadb
 ```
 
-The machine reports above are the retained evidence. Generated test databases,
-credentials and Docker state are not part of the release artifact.
+Selecting one engine never requires image, port or credential variables for the
+other engine. The launcher exports only the selected profile's synthetic test
+configuration, checks the actual server family/version, and tears down its
+volume after the run. Missing Docker, a failed health check, an unavailable PDO
+driver or a version mismatch is `FAIL`.
+
+## Mandatory upgrade dimensions
+
+The matrix separately proves:
+
+- the exact released 0.3.42 SQLite schema/data through the signed updater path;
+- an existing MySQL 5.7.44-era 0.3.42 logical database upgraded on MySQL 8.4;
+- the same existing historical database upgraded on MariaDB 11.4;
+- fresh/repeated current initialization and normalized fresh/upgrade parity;
+- independent-process InnoDB concurrency, deadlock and retry-exhaustion
+  contracts.
+
+The release archive and historical logical dump are pinned by SHA-256 in the
+mandatory manifest. Extracted or normalized fixtures do not replace a missing
+archive. Providers and credentials remain synthetic; no production service or
+user data is contacted.
+
+## Evidence acceptance
+
+Each database cell report includes the actual engine/version and exact fixture
+identity. The canonical collector accepts it only when its commit, tree,
+manifest hash and fixture hash match every other matrix cell and the expected
+tag/build SHA. Any failure or mandatory skip prevents artifact build, signing
+and publishing.

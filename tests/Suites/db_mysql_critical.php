@@ -16,6 +16,7 @@ use Vpn\Cabinet\Tests\Fakes\FakeThreeXUi;
 use Vpn\Cabinet\Tests\Fakes\StatefulFakeThreeXUi;
 use Vpn\Cabinet\Tests\Framework\TestContext;
 use Vpn\Cabinet\Tests\Framework\TestSuite;
+use Vpn\Cabinet\Tests\Support\LegacyServerBaseline;
 use Vpn\Cabinet\Tests\Support\Process;
 use Vpn\Cabinet\Tests\Support\RevokeConcurrencyContract;
 use Vpn\Cabinet\Tests\Support\TestDatabase;
@@ -121,13 +122,13 @@ return static function (TestSuite $suite): void {
     });
 
     $suite->test('DB-MYSQL real 0.3.42 upgrade is repeat-safe and semantically identical to fresh latest', static function (TestContext $test): void {
+        LegacyServerBaseline::verify();
         $fresh = TestDatabase::mysql($test, seedPath: BASE_PATH . '/database/seed.sql');
         $expected = SchemaComparator::capture($fresh);
 
         $upgrade = TestDatabase::mysql(
             $test,
-            BASE_PATH . '/tests/Fixtures/0.3.42/schema.sql',
-            BASE_PATH . '/tests/Fixtures/0.3.42/seed.sql',
+            LegacyServerBaseline::dumpPath(),
         );
         TestDatabase::applyMigrations($upgrade, '0.3.43_rbac_deny_default.sql');
         $upgrade->exec((string) file_get_contents(BASE_PATH . '/database/seed.sql'));

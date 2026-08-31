@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "release_version": "0.3.42",
+  "baseline_kind": "historical-engine-logical-dump",
+  "historical_engine": {
+    "family": "mysql",
+    "version": "5.7.44",
+    "image": "mysql:5.7.44",
+    "image_digest": "sha256:4bc6bc963e6d8443453676cae56536f4b8156d78bae03c0145cbe47c2aad73bb"
+  },
+  "source_release_files": {
+    "schema.sql": "5de3ce1d2d3f2fa337d9efac6f1bfa91c9a8384657a8e0fadec377684ba33034",
+    "seed.sql": "cf65fe72cf2abd9a696c47291926ae73f9685c415ca207179d36037a63481258"
+  },
+  "logical_dump": {
+    "filename": "mysql-5.7.44-logical.sql",
+    "sha256": "df33d226c86594db40bcc3bba2b7b6c5122cbf63a16c9716b99334fd69ad8fc8",
+    "size": 77775,
+    "table_count": 62
+  },
+  "synthetic_business_keys": {
+    "telegram_id": 903420002,
+    "order_public_id": "legacy-server-order",
+    "subscription_token": "legacy-server-token"
+  }
+}

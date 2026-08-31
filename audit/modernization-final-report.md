@@ -1,68 +1,72 @@
 # Финальный regression-аудит модернизации T01–T20
 
-Дата проверки: 2026-08-28
-
-Проверенный checkout: `vpn-cabinet-aaPanel-v0.3.42`, branch `codex/reg-03`, HEAD `fcff038`
-
-Заявленная версия приложения: `0.4.0`
-
-Заявленная версия схемы: `0.3.61`
+Дата проверки: 2026-08-31  
+Проверенный release candidate: `vpn-cabinet-aaPanel-v0.4.0-release-candidate`  
+Tag / commit: `v0.4.0` / `a0208b4618891fc5eb914bc39ace1d40bb217049`  
+Версия приложения / схемы: `0.4.0` / `0.3.62`
 
 ## Executive summary
 
-Проверка выполнена как независимый regression-аудит без исправления продукта. Сопоставлены все 52 finding-карточки исходного `audit/23-final-project-audit.md`, текущий код, обе canonical schema, migrations, доступная git history и тесты. Наличие нового класса или таблицы само по себе не принималось за исправление: статус `FIXED` присваивался только при воспроизводимом regression test либо при проверяемом техническом инварианте.
+Проверка проведена без исправления продукта и без production/external requests. Исходной точкой служили 52 finding-карточки `audit/23-final-project-audit.md`; далее проверялись tagged tree, фактический update payload, migrations, current code, test registration/evidence и безопасные disposable SQLite/MySQL/MariaDB стенды.
+
+Наличие класса, таблицы или migration само по себе не считалось исправлением. Статус `FIXED` присваивался только при наличии regression test, ранее сохранённого machine-readable прогона либо проверяемого технического инварианта. Доказательства разделены так:
+
+- **LIVE** — повторно выполнено 2026-08-31 на распакованном подписанном payload или disposable DB;
+- **PRIOR LIVE** — сохранённый независимый прогон 2026-08-28 на том же commit `a0208b...` с файлами из фактического release `0.3.42`; использован только там, где реальный legacy-файл в текущем workspace остался iCloud `dataless`;
+- **RETAINED** — machine-readable отчёт находится в tagged tree/payload и сообщает успешный прогон 2026-08-28;
+- **CODE** — подтверждён текущим кодом/схемой/manifest-инвариантом;
+- **NOT RUN** — в этом аудите динамически не выполнялось; такой результат не превращается в `PASS`.
 
 Итог по исходным findings:
 
 | Severity | FIXED | PARTIALLY FIXED | NOT FIXED | REGRESSION | NO LONGER APPLICABLE | Всего |
 |---|---:|---:|---:|---:|---:|---:|
-| High | 9 | 4 | 0 | 0 | 0 | 13 |
-| Medium | 24 | 1 | 5 | 0 | 0 | 30 |
+| High | 12 | 0 | 0 | 1 | 0 | 13 |
+| Medium | 25 | 0 | 5 | 0 | 0 | 30 |
 | Low | 5 | 1 | 3 | 0 | 0 | 9 |
-| **Итого** | **38** | **6** | **8** | **0** | **0** | **52** |
+| **Итого** | **42** | **1** | **8** | **1** | **0** | **52** |
 
-Модернизация существенно закрыла исходную P0-поверхность: canonical path/RBAC, installer bootstrap, SSRF/redirect/rebinding/response budgets, identity recovery, Telegram authorization, economic action/webhook/provisioning state machines, signed updater, backup/import safety, ticket conflicts и большую часть observability/security platform имеют исполняемые доказательства.
+Основные security/reliability проблемы T01–T20 действительно устранены: canonical RBAC, installer bootstrap, SSRF/redirect/rebinding/response budgets, identity/session revoke, Telegram authorization/replay/throttling, economic action/webhook/provisioning state machines, backup/import, ticket CAS, broadcast leases и recurring billing имеют исполняемые тестовые контракты. Но updater/migration contract не выдержал проверку на фактических входных данных `0.3.42` и классифицирован как `REGRESSION`.
 
-Тем не менее текущий checkout нельзя выпускать:
+Текущий tagged payload внутренне целостен: 311 manifest entries проверены без hash/size ошибок; embedded manifest, payload SHA-256 и canonical manifest digest совпали; все product files, кроме генерируемого `RELEASE-METADATA.json`, byte-for-byte соответствуют tag commit. PHP 8.3.33 lint: `214/214` product PHP files. Source/package scan не нашёл private keys, provider tokens, `.env`, debug dumps или sensitive key files.
 
-1. обязательный SQLite release gate красный на PHP 8.2 и PHP 8.3: `187 PASS / 5 FAIL` из 192 тестов; все пять отказов находятся в ZIP/updater suite;
-2. `SCHEMA_VERSION=0.3.61`, но присутствует новая migration `0.3.62_broadcast_delivery_leases.sql`; release builder такую комбинацию отклоняет;
-3. текущие MySQL 8.4 и MariaDB 11.4 suites не запущены из-за отсутствия тестовых DB-параметров; старые отчёты `21/21` предшествуют текущим изменениям broadcast/revoke и не доказывают этот checkout;
-4. release provenance непригоден для выпуска: история начинается с импортированного post-modernization baseline, рабочее дерево содержит незакоммиченные изменения и untracked migration, release tag отсутствует, commit SHA в release metadata не зафиксирован.
+Fresh latest schema подтверждена LIVE: SQLite, MySQL 8.4.11 и MariaDB 11.4.12 получили 92 таблицы; server engines — 128 foreign keys и 3 seed plans. Canonical test fixture `tests/Fixtures/0.3.42/` также проходит 20 migrations `0.3.43`–`0.3.62`. Однако эта fixture не совпадает с реально выпущенными `schema.sql`, `schema.sqlite.sql` и `seed.sql`. На реальных legacy-файлах PRIOR LIVE получено SQLite `17/22`, signed ZIP path `47/48`, MySQL/MariaDB `24/25`; ошибка SQLite — `database table is locked`. В текущем аудите реальный `schema.sql` отдельно повторно упал и на MySQL 8.4.11, и на MariaDB 11.4.12 на неэкранированных `row_number`/`column_number`. Сравнение resulting schemas для реального upgrade-path не достигнуто.
 
-### Границы доказательств
+Сохранённые отчёты заявляют полный зелёный gate для tagged candidate: SQLite `198/198` на PHP 8.2.32 и PHP 8.3.31, MySQL 8.4.11 `25/25` на обоих PHP, MariaDB 11.4.12 `25/25` на обоих PHP. Однако эти JSON не содержат commit SHA/tree hash/manifest digest проверенного кода. Они сохранены в tag, но сами по себе не доказывают, что тестировали именно окончательный tree. Полный gate в текущем аудите не был повторно исполнен: часть test sources была недоступна как локальные iCloud `dataless` placeholders.
 
-- Выполнены release gates на PHP 8.2.32 и PHP 8.3.31 с SQLite, lint всех 272 PHP-файлов и legacy suite.
-- Оба legacy запуска: `OK: 350 tests`.
-- SQLite: 13 из 14 именованных suites зелёные; единственный красный suite — `zip` (`37/42`). `db_sqlite`: `22/22`.
-- MySQL/MariaDB: текущий результат — `NOT RUN`, а не `PASS`. Preflight корректно завершился ошибкой из-за отсутствия `TEST_MYSQL_*` и не сделал silent skip.
-- Production DB, provider APIs, Telegram, реальные secrets, filesystem/aaPanel и нагрузка не проверялись. Использовались synthetic fixtures и fake/loopback providers.
-- `git diff --check` прошёл; source scan не обнаружил private key, provider token или debug calls. Это не является проверкой production secrets или production logs.
+Релиз заблокирован regression в migration path и trust/evidence chain:
+
+1. реальный путь `0.3.42 → 0.4.0` не проходит обязательные SQLite/MySQL/MariaDB gates, а canonical fixtures маскируют несовместимость;
+2. tagged release workflow запускает только SQLite и не зависит от full DB matrix из общего CI;
+3. update package подписан `rc-0.4.0-local-evidence`; документация прямо называет этот Ed25519 key synthetic и не production publishing key, production public keyring отсутствует;
+4. `git verify-tag v0.4.0` завершился `error: no signature found`;
+5. финальный mandatory gate не имеет machine report, привязанного к commit/tree/manifest digest подписанного production tag;
+6. `docs/T07_RELEASE_GATE.md` противоречит текущим evidence: в нём остались `179`, `38`, `21` и «DB matrix не запускалась», тогда как retained JSON/DB proof заявляют `198`, `48`, `22` и `25/25` на двух server engines.
 
 ## Исправленные High
 
 | Finding | Статус | Доказательство |
 |---|---|---|
-| AUTH-01 — pre-hijacking через Telegram email | FIXED | Identity-linking требует подтверждённого контекста; regression tests проверяют конфликт, generic flow и отсутствие неверного merge/side effect. |
-| AUTHZ-001 / WEB-01 — encoded-path RBAC bypass | FIXED | HTTP corpus проходит canonical, encoded и double-encoded paths; deny даёт 403 и не вызывает handler side effect. |
-| AUTHZ-002 — fail-open operator permissions | FIXED | Zero-row operator закрывается deny-by-default; owner policy отделена, отрицательные side effects проверены. |
-| 3XUI-01 / PR-05 — stored SSRF | FIXED | Outbound corpus блокирует private/reserved IPv4/IPv6, mixed DNS, redirect, rebinding и remote subscription URL; разрешённый loopback transport контролируется fixture. |
-| 3XUI-02 — reuse credentials / transport downgrade | FIXED | Credentials bound к authority; TLS-off и cross-authority redirects отклоняются, credential forwarding запрещён. |
-| TG-02 — forum topic без chat scope | FIXED | Авторизация использует composite `(chat_id, topic_id)`; ambiguous legacy mapping fail-closed, actor записывается. |
-| FUB-01 — update без publisher authenticity | FIXED | Positive Ed25519 envelope, unknown/revoked/wrong key, unsigned и modified payload tests проходят. Пять текущих ZIP failures не обходят подпись и fail-closed, но блокируют T11 gate отдельно. |
-| INFRA-01 — unauthenticated web installer | FIXED | Fresh `/install` без bootstrap закрыт; bootstrap одноразовый/сроковый, invalid request не меняет состояние. |
-| REL-01 — неатомарный legacy import claim | FIXED | Claim/recovery выполнены короткими conditional transitions; concurrent import claim и stale recovery имеют regression tests. |
+| AUTH-01 — pre-hijacking через Telegram email | FIXED | Identity linking разделяет receipt и verified identity; auth regression исключает merge/side effect для неподтверждённого email. |
+| AUTHZ-001 / WEB-01 — encoded-path RBAC bypass | FIXED | HTTP corpus проверяет canonical, encoded и double-encoded paths; deny не вызывает handler side effect. |
+| AUTHZ-002 — fail-open operator permissions | FIXED | `Auth::canAdmin()` и route policy deny zero-row operator; owner остаётся единственным явным bypass. |
+| DB-BL-01 / DB-BL-02 / PAY-04 / PAY-05 / PAY-01 (audit/15) — lost paid entitlement | FIXED | Economic action ID, additive deltas, subscription lock order и durable outbox; RETAINED SQLite и two-process InnoDB scenarios сохраняют add-ons/renewals. |
+| 3XUI-01 / PR-05 — stored SSRF | FIXED | Central outbound policy блокирует private/reserved IPv4/IPv6, redirects, mixed DNS, rebinding и oversized responses до business side effects. |
+| 3XUI-02 — credential reuse / downgrade | FIXED | Credentials bound к canonical authority; authority change требует re-auth, HTTP/TLS downgrade и credential forwarding запрещены. |
+| 3XUI-04 — expiry без гарантированного revoke | FIXED | Durable desired/applied version, revocation lease и reconciliation; RETAINED SQLite/MySQL/MariaDB revoke contract проходит. |
+| TG-02 — forum topic без chat scope | FIXED | Exact `(forum_chat_id, forum_topic_id)`, active staff mapping и quarantine legacy ambiguity; Telegram/support tests fail closed. |
+| FUB-01 — update без publisher authenticity | FIXED | Ed25519 envelope, external keyring requirement, key lifecycle, manifest/payload/file hashes и anti-rollback; ZIP suite `48/48` RETAINED. Production key provisioning остаётся release blocker, но unsigned package больше не принимается. |
+| INFRA-01 — unauthenticated web installer | FIXED | Fresh anonymous installer закрыт; one-time expiring bootstrap token хранится только как hash и не даёт state mutation при invalid/replay. |
+| REL-01 — неатомарный import claim | FIXED | Conditional lease claim, checkpoints, bounded batches и stale recovery; RETAINED two-process import claim имеет одного владельца. |
+| VPN-01 — parallel provisioning | FIXED | Per-access lease, stable remote idempotency key, desired-version fencing и notification guard; RETAINED server-engine test даёт один remote effect. |
 
 ## Оставшиеся High
 
-Ни одна исходная High-карточка не доказана как полностью неисправленная, но четыре имеют только частичное доказательство для текущего release candidate.
-
-| Finding | Статус | Почему не FIXED |
+| Finding | Статус | Доказательство |
 |---|---|---|
-| DB-BL-01 / DB-BL-02 / PAY-04 / PAY-05 / PAY-01 (audit/15) — lost paid entitlement | PARTIALLY FIXED | SQLite tests подтверждают action ID, additive delta, outbox, parallel add-ons/renewal/promo и crash recovery. Текущий MySQL/MariaDB concurrency/fault suite не выполнен, поэтому production-engine guarantee отсутствует. |
-| 3XUI-04 — expiry без гарантированного revoke | PARTIALLY FIXED | Desired-version lease, `revocation_pending`, retry/reconcile и пятисценарный process-shared fake проходят на SQLite. Обновлённый revoke contract не прогнан на MySQL/MariaDB. |
-| VPN-01 — parallel provisioning | PARTIALLY FIXED | На SQLite два исполнителя дают один remote effect и одну notification; stale/after-remote recovery проходит. MySQL conditional-update/locking parity текущего checkout не проверена. |
-| UPD-01 / FUB-03 / FUB-04 — updater serialization/atomicity | PARTIALLY FIXED | Signature, OS+DB lock, staged install, recovery state и fault checkpoints проходят. Но обязательный updater/ZIP suite имеет пять failures, version/migration contract нарушен, а DB-install path на текущих MySQL/MariaDB не проверен. |
+| UPD-01 / FUB-03 / FUB-04 — updater serialization/atomicity | REGRESSION | Новый lock/checkpoint/signature code существует и canonical fixture проходит. Но фактические release-файлы `0.3.42` отличаются от fixture: реальный SQLite upgrade/signed-package path падает с `database table is locked`, а реальный server DDL не принимается MySQL/MariaDB из-за `row_number`/`column_number`. Обязательный production migration path не завершён, resulting schema не сравнима. |
+
+Среди исходных 13 High нет `PARTIALLY FIXED` или `NOT FIXED`, но один High получил `REGRESSION`. Это самостоятельный production blocker, а не только недостаток release-процесса.
 
 ## Medium/Low
 
@@ -70,252 +74,254 @@
 
 | Finding | Статус | Regression test или техническое доказательство |
 |---|---|---|
-| AUTH-02 — login rate limit | FIXED | Application limiter и race-safe quota проверены; N+1 блокируется без auth side effect. |
-| AUTH-04 — OTP cooldown/mail abuse | FIXED | Atomic issuance/cooldown и parallel issuance tests проходят; лишняя отправка не создаётся. |
-| AUTH-05 — recovery email без recent re-auth | FIXED | HTTP/service tests требуют recent re-auth и отклоняют stale proof. |
-| AUTH-06 / CSPR-05 — reset не отзывает sessions/magic links | FIXED | `auth_epoch`, session registry и one-time capability tests подтверждают revoke старых sessions/tokens. |
-| AUTH-07 / WEB-02 — auth mutation по GET/HEAD | FIXED | Route tests требуют POST+CSRF; GET/HEAD не меняют auth state. |
-| PAY-01 — webhook resource amplification | FIXED | Body/rate/provider budgets и duplicate webhook tests ограничивают verification work. |
-| PAY-02 — nonterminal поглощает terminal event | FIXED | Recoverable state machine принимает последующий terminal event и финализирует один раз. |
-| PAY-03 — stale webhook claim | FIXED | Lease/stale takeover conditional tests проходят. |
-| DB-BL-03 — duplicate catalog fulfilment | FIXED | Unique fulfilment/action/outbox path подтверждает один business effect при replay. |
-| 3XUI-03 / DOS-02 — oversized response | FIXED | Bounded HTTP transport отклоняет oversized body до обработки. |
-| SUB-01 — self-declared HWID | NOT FIXED | `SubscriptionService::registerDevice()` по-прежнему принимает client-controlled identifier headers; hash не превращает самодекларацию в доверенный device identity. |
-| SUB-02 — bearer token управляет devices | NOT FIXED | Device deletion остаётся доступным через subscription bearer context без отдельной user authentication/step-up. CSRF не исправляет bearer authorization boundary. |
-| SUB-03 — plaintext subscription credentials | NOT FIXED | `vpn_accesses.raw_links` и remote subscription material остаются plaintext в DB/cache contract. |
-| TG-01 — forum sender role | FIXED | Active support grant + Telegram actor mapping проверяются fail-closed. |
-| TG-04 — Telegram throttling | FIXED | Per-user/action quotas, concurrent N+1 и deny audit проходят. |
-| FUB-02 — ZIP resource exhaustion | FIXED | Entry/count/size/ratio budgets и ZIP bomb corpus проходят. |
-| FUB-05 — settings backup раскрывает promo markers | FIXED | Safe settings export excludes secret markers; encrypted path/permissions tests проходят. |
-| FUB-07 — oversized valid legacy SQLite | FIXED | Import size/table/row budgets и bounded validation tests проходят. |
-| FUB-08 — builder следует symlink | FIXED | Symlink/outside-tree builder corpus отклоняется. |
-| FUB-10 — media accumulation | FIXED | Quota/retention/cleanup inventory tests подтверждают bounded storage. |
-| INFRA-02 / CSPR-07 — cron capability в URL/UI | FIXED | CLI cron является основным path; legacy secret hidden/hashed/revocable, invalid web request не запускает jobs. |
-| INFRA-03 / CSPR-01 — небезопасные `.env` permissions | FIXED | Installer использует restrictive create/permission checks; технический mode invariant проверяется tests. |
-| CSPR-02 — plaintext backup intermediates | FIXED | Private temp lifecycle, no-follow/exclusive files, 0600 и fault cleanup tests проходят. |
-| CSPR-03 — unsafe decrypt output | FIXED | Exclusive/no-follow output и permissions tests исключают overwrite/symlink target. |
-| BCAST-01 — broadcast delivery без atomic claim | PARTIALLY FIXED | Текущий незакоммиченный lease state machine даёт один send при двух workers и восстанавливает stale claim. После `Telegram accepted → timeout/crash` fake фиксирует два accepted sends: delivery остаётся at-least-once. Кроме того, migration `0.3.62` не согласована с version/release path и MySQL не прогнан. |
-| TICKET-01 — stale ticket snapshot | FIXED | Close/reply race имеет одного победителя; проигравший получает conflict/409 без message/notification side effect. |
-| DOS-01 — unbounded ticket history | FIXED | Cursor pagination и bounded history tests проходят. |
-| CRON-01 — нет wall-clock budget | NOT FIXED | `CronRunner::run()` по-прежнему выполняет task list последовательно под одним lock без общего deadline/cancellation budget. |
-| ADMIN-01 — lost concurrent admin change | NOT FIXED | `SubscriptionAdminService::adjustDays()`, `setExpiration()` и `updateLimits()` не принимают expected version/CAS; absolute updates могут перетереть конкурентное решение. |
-| BACKUP-01 — backup-name collision | FIXED | Имена содержат случайный/UUID suffix, target создаётся exclusive; коллизия одной секунды не переиспользует файл. |
+| AUTH-02 — login rate limit | FIXED | Atomic application limiter и N+1 deny без auth side effect. |
+| AUTH-04 — OTP cooldown/mail abuse | FIXED | Atomic issuance/cooldown и parallel quota contract; лишняя отправка не создаётся. |
+| AUTH-05 — recovery email без recent re-auth | FIXED | Mutation требует свежий re-auth proof; stale proof отклоняется. |
+| AUTH-06 / CSPR-05 — reset не отзывает sessions/magic links | FIXED | `auth_epoch`, session registry и one-time capabilities делают старые sessions/tokens недействительными. |
+| AUTH-07 / WEB-02 — auth mutation по GET/HEAD | FIXED | POST+CSRF обязателен; GET/HEAD не меняют auth state. |
+| PAY-01 — webhook amplification | FIXED | Body/rate/provider-call budgets и duplicate webhook state machine. |
+| PAY-02 — nonterminal поглощает terminal event | FIXED | Recoverable webhook принимает последующий terminal event и финализирует один раз. |
+| PAY-03 — stale webhook claim | FIXED | Lease token/TTL и conditional stale takeover. |
+| DB-BL-03 — duplicate catalog fulfilment | FIXED | Unique source order/economic action/outbox identity даёт один business effect при replay. |
+| 3XUI-03 / DOS-02 — oversized HTTP response | FIXED | Bounded transport отклоняет limit+1 до JSON/business processing. |
+| SUB-01 — self-declared HWID | NOT FIXED | Current `SubscriptionService` продолжает доверять client-controlled device headers; hash не делает источник доверенным. |
+| SUB-02 — bearer token управляет devices | NOT FIXED | POST `/s/{token}/devices/{deviceId}/delete` остаётся доступным по subscription bearer context без user auth/step-up. |
+| SUB-03 — plaintext subscription credentials | NOT FIXED | `vpn_accesses.raw_links` и `remote_subscription_url` сохраняются plaintext в DB/cache path. |
+| TG-01 — forum sender role | FIXED | Active mapped staff + support grant проверяются fail closed. |
+| TG-04 — Telegram throttling | FIXED | Per-user/action/callback quotas, concurrent N+1 deny и audit. |
+| FUB-02 — ZIP resource exhaustion | FIXED | Entry/count/individual/total/ratio budgets, traversal/symlink/case-conflict corpus. |
+| FUB-05 — settings backup раскрывает promo markers | FIXED | Safe settings export исключает secret markers; permission and manifest checks. |
+| FUB-07 — oversized valid legacy SQLite | FIXED | File/table/row/cell/logical-byte/time budgets и resumable checkpoints. |
+| FUB-08 — builder следует symlink | FIXED | Builder rejects symlink/outside-tree/special entries before artifact creation. |
+| FUB-10 — media accumulation | FIXED | Durable reservation, global/admin count/byte/free-space quotas и reference-aware cleanup. |
+| INFRA-02 / CSPR-07 — cron capability в URL/UI | FIXED | CLI cron primary path; legacy secret скрыт/hashed/revocable и invalid request не запускает jobs. |
+| INFRA-03 / CSPR-01 — unsafe `.env` permissions | FIXED | Exclusive regular non-symlink create, mode 0600 verification, no secret stdout. |
+| CSPR-02 — plaintext backup intermediates | FIXED | 0700 per-run private temp, 0600 files, normal/fault/stale cleanup. |
+| CSPR-03 — unsafe decrypt output | FIXED | Existing/symlink targets refused; exclusive 0600 output; wrong password/partial failure leaves no plaintext. |
+| BCAST-01 — broadcast delivery без atomic claim | FIXED | Migration `0.3.62`, conditional lease claim/finalize и RETAINED two-process server-engine test. Telegram Bot API ambiguity остаётся документированным at-least-once boundary, а не отсутствием atomic claim. |
+| TICKET-01 — stale ticket snapshot | FIXED | Versioned state transition; close/reply race имеет одного победителя, loser conflict без message/notification. |
+| DOS-01 — unbounded ticket history | FIXED | Cursor pagination, hard cap и quotas. |
+| CRON-01 — нет wall-clock budget | NOT FIXED | `CronRunner::run()` всё ещё последовательно обходит общий task list под одним lock без общего deadline/cancellation budget. |
+| ADMIN-01 — lost concurrent admin change | NOT FIXED | `adjustDays()`, `setExpiration()` и `updateLimits()` не принимают expected version/ETag; stale admin form может перетереть конкурентное решение. |
+| BACKUP-01 — backup-name collision | FIXED | Random/UUID suffix и exclusive target; same-second backups получают разные paths. |
 
 ### Low findings
 
 | Finding | Статус | Regression test или техническое доказательство |
 |---|---|---|
-| AUTH-03 — enumeration | FIXED | Generic auth/recovery responses проходят comparison tests. |
-| TG-03 — replay/idempotency | FIXED | UNIQUE `update_id`, retry semantics и duplicate update one-effect tests проходят. |
-| TG-05 — Telegram actor audit | FIXED | Allow/deny audit attributed к actor и не содержит raw payload/secrets. |
-| FUB-06 — cleanup error скрывает orphan | FIXED | Cleanup failure формирует явный recovery/inventory state и повторяемую очистку. |
-| FUB-09 / CSPR-04 — password отображается в TTY | PARTIALLY FIXED | CLI использует `stty -echo`, shutdown restore и password FD, но отсутствует PTY/signal regression test, доказывающий восстановление echo при interruption. |
-| INFRA-04 — trust любого X-Forwarded-For | NOT FIXED | `Web::ip()` доверяет первому XFF при общем `TRUST_PROXY`; allowlist trusted proxy CIDR отсутствует. |
-| CSPR-06 — OTP в `_old_input` | NOT FIXED | `Web::filterOldInput()` фильтрует `_`, `password`, `token`, `secret`, `api_key`, но не общие `code`, `otp`, `pin`, `verification_code`. |
-| PRIV-01 — raw HWID storage/display | NOT FIXED | Raw client identifier продолжает сохраняться как device label; минимизированный hash существует отдельно и не устраняет raw value. |
-| DOS-03 — unbounded Crypto Pay log | FIXED | Webhook logging переведён на bounded/redacted structured logging с rotation/size controls; regression test не допускает raw body. |
+| AUTH-03 — enumeration | FIXED | Generic observed responses для known/unknown account. |
+| TG-03 — replay/idempotency | FIXED | UNIQUE `update_id`, callback action key и duplicate-update one-effect contract. |
+| TG-05 — Telegram actor audit | FIXED | Allow/deny attribution хранит actor/action/reason без raw update/body/secrets. |
+| FUB-06 — cleanup скрывает orphan | FIXED | Failure сохраняет path/retry evidence; успешный повтор удаляет тот же artifact. |
+| FUB-09 / CSPR-04 — password отображается в TTY | PARTIALLY FIXED | CLI скрывает echo, поддерживает protected FD и не пишет password в обычный transcript, но PTY/signal regression для гарантированного восстановления echo после interruption отсутствует. |
+| INFRA-04 — доверие любому X-Forwarded-For | NOT FIXED | `Web::ip()` при общем `TRUST_PROXY` всё ещё принимает первый XFF без trusted-proxy CIDR/chain policy. |
+| CSPR-06 — OTP в `_old_input` | NOT FIXED | Recursive filter не deny-list’ит общие `code`, `otp`, `pin`, `verification_code`. |
+| PRIV-01 — raw HWID storage/display | NOT FIXED | Raw client identifier продолжает сохраняться в `device_registrations.label` и доступен admin/backup path. |
+| DOS-03 — unbounded Crypto Pay log | FIXED | Structured redaction/rotation/disk budget; raw invalid webhook body не логируется linearly. |
 
-`REGRESSION` и `NO LONGER APPLICABLE` среди исходных 52 findings не присвоены: новые release regressions перечислены отдельно ниже и не подменяют исходную классификацию.
+`REGRESSION` присвоен одной исходной High-карточке; `NO LONGER APPLICABLE` не присвоен ни одной карточке. Новые release-process проблемы перечислены отдельно и не подменяют исходную классификацию.
 
 ## T01–T20 status
 
-Обозначения: `PASS` — проверено в этом checkout; `NOT RUN` — тест существует, но текущий запуск отсутствует; `N/A` — отдельный engine/concurrency/fault dimension не требуется для заявленного инварианта; `PARTIAL` — часть DoD доказана, но release-grade evidence неполно.
+Обозначения: `PASS*` — RETAINED machine report на canonical fixture; `PASS LIVE` — повторено 2026-08-31; `PRIOR FAIL` — сохранённый независимый прогон того же commit на реальном release `0.3.42`; `N/A` — измерение не относится к инварианту. Green canonical result не перекрывает failure реального migration input.
 
 | Task | Implemented | Tests | SQLite | MySQL | Concurrency | Fault injection | Definition of Done | Status |
 |---|---|---|---|---|---|---|---|---|
-| T01 canonical path/RBAC | Yes | HTTP/RBAC corpus PASS | PASS | NOT RUN | N/A | deny side effects PASS | Yes, local | VERIFIED |
-| T02 bootstrap/cron capabilities | Yes | installer/cron PASS | PASS | NOT RUN | cron lock PASS | invalid/replay PASS | Yes, local | VERIFIED |
-| T03 outbound policy | Yes | SSRF/TLS/size corpus PASS | N/A | N/A | DNS rebind PASS | redirect/oversize PASS | Yes | VERIFIED |
-| T04 Telegram support auth | Yes | Telegram auth PASS | PASS | NOT RUN | quota/replay PASS | deny/no-effect PASS | Partial: DB parity absent | PARTIALLY VERIFIED |
-| T05 identity/session recovery | Yes | auth/security PASS | PASS | NOT RUN | OTP/recovery races PASS | revoke/retry PASS | Partial: DB parity absent | PARTIALLY VERIFIED |
-| T06 finance/health truth | Yes | finance/observability PASS | PASS | NOT RUN | action reads PASS | dependency 503 PASS | Partial: DB parity absent | PARTIALLY VERIFIED |
-| T07 P0 CI/regression gate | Yes | 187/192; 5 FAIL | **FAIL** | **NOT RUN** | harness PASS | harness PASS | **No** | **FAILED GATE** |
-| T08 economic action ledger | Yes | payments/concurrency PASS | PASS | NOT RUN | add-on/renew/promo PASS | verify/commit crash PASS | Partial: MySQL absent | PARTIALLY VERIFIED |
-| T09 webhook/catalog state machine | Yes | payments/concurrency PASS | PASS | NOT RUN | duplicate/stale PASS | verification/commit PASS | Partial: MySQL absent | PARTIALLY VERIFIED |
-| T10 provision/revoke leases | Yes | provisioning/concurrency PASS | PASS | NOT RUN | provision/revoke PASS | remote/revoke crashes PASS | Partial: MySQL absent | PARTIALLY VERIFIED |
-| T11 signed/recoverable updater | Yes | zip 37/42 | **FAIL** | NOT RUN | updater locks PASS | phase checkpoints PASS | **No** | **FAILED GATE** |
-| T12 Telegram inbox/throttle/audit | Yes | Telegram suite PASS | PASS | NOT RUN | replay/quota PASS | retry/deny PASS | Partial: MySQL absent | PARTIALLY VERIFIED |
-| T13 backup/import safety | Yes | backup/import tests PASS | PASS | N/A | unique claim/path PASS | backup/import cleanup PASS | Partial: no PTY signal proof | PARTIALLY VERIFIED |
-| T14 financial register | Yes | finance/export PASS | PASS | NOT RUN | ledger consistency PASS | CSV/rollback PASS | Partial: MySQL absent | PARTIALLY VERIFIED |
-| T15 support queue | Yes | support/HTTP PASS | PASS | NOT RUN | close/reply PASS | outbox failure PASS | Partial: MySQL absent | PARTIALLY VERIFIED |
-| T16 observability | Yes | observability PASS | PASS | NOT RUN | bounded metrics PASS | heartbeat/SQLite busy PASS | Yes, local | VERIFIED |
-| T17 product activation | Yes | product suite PASS | PASS | NOT RUN | duplicate event PASS | retry-after-commit PASS | Partial: MySQL absent | PARTIALLY VERIFIED |
-| T18 subscription formats/rules | Yes | golden/rules PASS | PASS | NOT RUN | version save PASS | atomic rollback PASS | Partial: MySQL absent | PARTIALLY VERIFIED |
-| T19 2FA/sessions/audit/API design | Yes | security/HTTP PASS | PASS | NOT RUN | recovery one-winner PASS | invalid/revoke PASS | Partial: MySQL absent | PARTIALLY VERIFIED |
-| T20 recurring billing pilot | Yes | recurring tests PASS | PASS | NOT RUN | duplicate charge PASS | timeout/crash/grace PASS | Partial: MySQL absent | PARTIALLY VERIFIED |
+| T01 canonical path/RBAC | Yes | HTTP/RBAC PASS* | PASS* | schema PASS* | N/A | deny/no-side-effect PASS* | Доказан локально | VERIFIED |
+| T02 bootstrap/cron capabilities | Yes | installer/cron PASS* | PASS* | schema PASS* | cron lock PASS* | invalid/replay PASS* | Доказан локально | VERIFIED |
+| T03 outbound policy | Yes | SSRF/TLS/size corpus PASS* | N/A | N/A | DNS rebind PASS* | redirect/oversize PASS* | Доказан | VERIFIED |
+| T04 Telegram support auth | Yes | Telegram/support PASS* | PASS* | schema PASS* | exact scope/quota PASS* | deny/no-effect PASS* | Server schema parity есть | VERIFIED |
+| T05 identity/session recovery | Yes | auth/security PASS* | PASS* | schema PASS* | OTP/recovery races PASS* | revoke/retry PASS* | Server schema parity есть | VERIFIED |
+| T06 finance/health truth | Yes | finance/observability PASS* | PASS* | schema PASS* | bounded reads PASS* | dependency 503 PASS* | Валюты не суммируются | VERIFIED |
+| T07 P0 CI/release gate | Yes | Canonical: SQLite 198/198 ×2, DB 25/25 ×4; real legacy: 17/22, 47/48, 24/25 | PRIOR FAIL | PRIOR FAIL MySQL+MariaDB | canonical critical matrix PASS* | canonical deadlock/exhaustion PASS* | Реальный upgrade красный; tagged release workflow SQLite-only | FAILED GATE |
+| T08 economic action ledger | Yes | payments/concurrency PASS* | PASS* | critical PASS* | add-ons/renew/promo PASS* | verify/commit crash PASS* | Один action/effect | VERIFIED |
+| T09 webhook/catalog state machine | Yes | payments/concurrency PASS* | PASS* | critical PASS* | duplicate/stale PASS* | verification/commit PASS* | Recoverable/idem | VERIFIED |
+| T10 provision/revoke leases | Yes | three_x_ui/concurrency PASS* | PASS* | critical PASS* | provision/revoke PASS* | remote/revoke crashes PASS* | Version fenced | VERIFIED |
+| T11 signed/recoverable updater | Yes | Canonical ZIP 48/48 PASS*; real legacy signed path 47/48 PRIOR FAIL | PRIOR FAIL | Real DDL FAIL LIVE | updater lock PASS* | canonical checkpoints PASS* | Реальный upgrade не завершён; production key отсутствует | REGRESSION / FAILED GATE |
+| T12 Telegram inbox/throttle/audit | Yes | Telegram 9/9 PASS* | PASS* | duplicate-update critical PASS* | replay/quota PASS* | retry/deny PASS* | Raw payload не хранится | VERIFIED |
+| T13 backup/import/media | Yes | ZIP subset PASS* | PASS* | import claim critical PASS* | import/path claims PASS* | backup/import cleanup PASS* | Нет PTY signal proof | PARTIALLY VERIFIED |
+| T14 financial register | Yes | finance 8/8 PASS* | PASS* | schema/parity PASS* | consistent read PASS* | CSV/rollback PASS* | 5 payable kinds, currency-safe | VERIFIED |
+| T15 support queue | Yes | support 9/9 PASS* | PASS* | close/reply critical PASS* | close/reply PASS* | outbox failure PASS* | 409/no loser effect | VERIFIED |
+| T16 observability | Yes | observability 5/5 PASS* | PASS* | schema PASS* | bounded metrics PASS* | heartbeat/SQLite busy PASS* | Bounded/redacted | VERIFIED |
+| T17 product activation | Yes | product 11/11 PASS* | PASS* | schema PASS* | duplicate event PASS* | retry-after-commit PASS* | Sensitive context denied | VERIFIED |
+| T18 subscription formats/rules | Yes | subscriptions 6/6 PASS* | PASS* | schema PASS* | version save PASS* | atomic rollback PASS* | Golden outputs stable | VERIFIED |
+| T19 2FA/sessions/audit/API design | Yes | security 7/7 PASS* | PASS* | schema PASS* | recovery one-winner PASS* | invalid/revoke PASS* | API remains route-closed | VERIFIED |
+| T20 recurring billing pilot | Yes | recurring 16/16 PASS* | PASS* | duplicate-cron critical PASS* | duplicate charge PASS* | timeout/crash/grace PASS* | Feature default-off; real provider NOT RUN | VERIFIED PILOT / EXTERNAL LIMITATION |
 
-Вывод по матрице: кодовые deliverables T01–T20 присутствуют, но формула «Implemented = DoD» неверна. T07 и T11 имеют фактически красный DoD; все DB-зависимые задачи без текущего MySQL/MariaDB прогона имеют только частичную release-верификацию.
+`Implemented=Yes` не означает production approval. T07 и T11 не выполнили Definition of Done на фактическом legacy input; T13 имеет отдельное ограничение PTY/signal proof.
 
 ## Regression findings
 
-### REG-01 — schema/migration/release contract рассинхронизирован
+### REG-FINAL-01 — canonical legacy fixtures маскируют broken production upgrade
+
+- Severity: **High / исходный finding REGRESSION / release blocker**.
+- `tests/Fixtures/0.3.42/` отличается от фактического release `0.3.42` для `schema.sql`, `schema.sqlite.sql` и `seed.sql`; совпадает только `seed.sqlite.sql`.
+- Canonical fixture проходит, но с реальными файлами PRIOR LIVE: SQLite DB suite `17/22`, signed ZIP path `47/48`, MySQL и MariaDB `24/25`; SQLite фиксирует `database table is locked` после начала DB-фазы.
+- В текущем аудите отдельно повторено: фактический legacy `schema.sql` не инициализируется ни на MySQL 8.4.11, ни на MariaDB 11.4.12 (`ERROR 1064`) из-за неэкранированных `row_number`/`column_number`.
+- Следствие: заявленный min app version `0.3.42` не имеет проходящего production migration path; High `UPD-01 / FUB-03 / FUB-04` классифицирован как `REGRESSION`.
+
+### REG-FINAL-02 — tagged release workflow не требует full DB matrix
 
 - Severity: **High / release blocker**.
-- `SCHEMA_VERSION` содержит `0.3.61`.
-- Последняя migration — `database/migrations/0.3.62_broadcast_delivery_leases.sql`.
-- Fresh canonical schemas уже содержат broadcast lease columns.
-- `bin/make-update.php` отклоняет migration новее заявленной schema version; воспроизведён результат `builder_would_reject=yes`.
-- Migration `0.3.62` untracked, поэтому содержимое рабочего дерева и commit `fcff038` различаются.
+- Общий `.github/workflows/ci.yml` корректно имеет финальный job, зависящий от SQLite и MySQL-family matrix.
+- Но `.github/workflows/release.yml`, который строит artifact по tag, запускает только `php tests/release-gate.php --target=sqlite` и не имеет dependency на MySQL/MariaDB gate.
+- Дополнительно clean-environment запуск `tests/ci/run-database-compose.sh` для одного engine зависит от Compose variables второго engine; воспроизводимый локальный server gate требует предварительно выставленного окружения.
 
-Это broken release migration path, даже если ручное применение всех SQL-файлов на SQLite даёт структурно корректную схему.
+### REG-FINAL-03 — production publisher trust chain отсутствует
 
-### REG-02 — обязательный updater/ZIP regression suite красный
+- Severity: **High / release blocker**.
+- `release.json.key_id = rc-0.4.0-local-evidence`.
+- `docs/RELEASE_PROVENANCE.md` прямо указывает, что key synthetic и не production publishing key.
+- В workspace/payload нет внешнего trusted production keyring; Ed25519 signature текущего outer package независимо проверить невозможно.
+- Updater fail-closed, поэтому это не signature bypass. Это отсутствие готового production trust anchor и production-signed artifact.
 
-- Severity: **Medium / release blocker по политике gate**.
-- На PHP 8.2 и 8.3 одинаково падают пять тестов: modified envelope manifest, payload/manifest mismatch, declared smaller size, declared larger size и legacy hash-only fixture.
-- Фактическая ошибка во всех воспроизведённых ветках наступает раньше ожидаемой: `Manifest digest не соответствует canonical file manifest`.
-- Причина локализована в test fixture `SignedUpdateFixture::replaceManifest()`: fixture меняет файлы, но не пересчитывает envelope `manifest_digest`/embedded build metadata. Это не показало bypass; updater fail-closed. Однако intended branches больше не достигаются, а mandatory gate остаётся красным.
+### REG-FINAL-04 — tag не имеет криптографической подписи
 
-### REG-03 — release provenance не соответствует выпускаемому дереву
+- Severity: **High / release blocker**.
+- Tag `v0.4.0` annotated и указывает на нужный commit, но `git verify-tag v0.4.0` возвращает `error: no signature found`.
+- Это противоречит задокументированному workflow `git tag -s` и не даёт publisher provenance для production publication.
 
-- Severity: **release process blocker**.
-- Доступна только история из двух commits; первый commit прямо является импортом post-modernization baseline, поэтому git diff T01–T20 относительно 0.3.42 восстановить нельзя.
-- Product tree, не считая данного отчёта, содержит 11 modified tracked files и 4 untracked files, включая migration.
-- Release tag отсутствует; metadata содержит незаполненный/недоказуемый commit provenance.
+### REG-FINAL-05 — retained gate evidence не идентифицирует tested tree
+
+- Severity: **Medium / release blocker по Definition of Done**.
+- Шесть aggregate JSON находятся в tag и имеют manifest hash тестового набора, но не содержат commit SHA, Git tree hash или release manifest digest.
+- Они доказывают, что какой-то tree с тем же test manifest прошёл заявленные runtimes, но не дают независимой криптографической связи с окончательным commit `a0208b...`.
+- Нужен повтор gate от подписанного production tag либо reports с explicit commit/tree/manifest identity.
+
+### REG-FINAL-06 — release-gate документация устарела и противоречива
+
+- Severity: **Medium / documentation regression**.
+- `docs/T07_RELEASE_GATE.md` заявляет `179` SQLite tests, ZIP `38/38`, DB SQLite `21/21` и отсутствие DB matrix.
+- `docs/evidence/0.4.0/*.json` и `docs/DB_RUNTIME_PROOF.md` заявляют `198`, `48`, `22` и server DB `25/25`.
+- Код/manifest не сломан, но оператор не может однозначно определить authoritative release evidence.
+
+### Git history/diff boundary
+
+Portable candidate содержит один root commit без parent. Tag annotation и `docs/RELEASE_PROVENANCE.md` честно фиксируют, что pre-RC T01–T20 history unavailable. Поэтому реальный modernization diff `0.3.42 → T01…T20` из этого git repository восстановить нельзя. Проверка выполнена finding-by-finding по исходному audit, current code, migrations и tests; отсутствие history не заменено вымышленными commits.
 
 ### Проверка заданных классов регрессий
 
 | Класс | Результат |
 |---|---|
-| Authorization bypass | Не воспроизведён: encoded/canonical RBAC и Telegram permission corpus зелёные. Production config не проверен. |
-| Broken migration | **Подтверждён REG-01** на уровне version/builder/artifact contract. |
-| Duplicated payment | На SQLite не воспроизведён; duplicate webhook/action/recurring tests зелёные. MySQL/MariaDB — неизвестно. |
-| Lost entitlement | На SQLite не воспроизведён; суммы parallel deltas сохраняются. MySQL/MariaDB — неизвестно. |
-| Provisioning race | На SQLite не воспроизведён; один remote effect. MySQL/MariaDB — неизвестно. |
-| Leaked secret | Source/test scan не нашёл real private key/provider token/raw sensitive log. Production filesystem/logs не проверены. |
-| Deadlock | SQLite tests не зависли; busy/finalizer retry проходит. MySQL/MariaDB deadlock behavior не проверен. |
-| SQLite/MySQL parity | Static schema intent близок, SQLite upgrade совпал; dynamic parity текущего checkout не доказана и нарушен release version contract. |
-| Incompatible subscription output | Не воспроизведён: Mihomo, sing-box, Xray golden outputs byte-stable; invalid format не даёт side effect. |
-| Telegram regression | Core auth/replay/throttle/ticket tests зелёные. Broadcast после remote accept + timeout остаётся at-least-once и может отправить дважды. |
-| Performance degradation | Не доказано ни наличие, ни отсутствие: load/latency/query-plan baseline не запускался. Исходный CRON-01 остаётся. |
+| Authorization bypass | Не воспроизведён; canonical/RBAC и Telegram permission corpus PASS*. |
+| Broken migration | **ВОСПРОИЗВЕДЁН / REGRESSION.** Canonical fixture зелёная, реальный `0.3.42` SQLite upgrade падает с `database table is locked`; фактический server `schema.sql` падает на MySQL/MariaDB на `row_number`/`column_number`. |
+| Duplicated payment | Не воспроизведён в duplicate webhook/economic action/recurring tests*. |
+| Lost entitlement | Не воспроизведён; additive deltas/renewals PASS* на SQLite и server DB. |
+| Provisioning race | Не воспроизведён; one remote effect/notification PASS*. |
+| Leaked secret | Package/source scan чист; production filesystem/logs NOT RUN. |
+| Deadlock | RETAINED InnoDB report заявляет реальный deadlock, bounded retry/rollback/exhaustion; текущий live rerun NOT RUN. |
+| SQLite/MySQL parity | Fresh latest parity подтверждена. Реальный legacy-to-latest parity **FAIL/NOT REACHED**: ни SQLite, ни server path не достигают сравнимого latest schema. |
+| Incompatible subscription output | Mihomo/sing-box/Xray golden outputs `6/6` PASS*. |
+| Telegram regression | Auth/replay/throttle/ticket/atomic broadcast claim PASS*; ambiguous `Telegram accepted → response lost` остаётся at-least-once limitation. |
+| Performance degradation | Не доказано и не опровергнуто: load/latency/query-plan baseline отсутствует. CRON-01 остаётся NOT FIXED. |
 
 ## Migration status
 
 ### Fresh install → latest schema
 
-- Fresh SQLite canonical schema загружается: 92 tables, `PRAGMA foreign_key_check` — 0 ошибок.
-- Fresh MySQL canonical schema в текущем аудите не развёрнута на реальном MySQL 8.4/MariaDB 11.4.
-- Формально fresh schema содержит изменения `0.3.62`, но metadata объявляет `0.3.61`; поэтому «latest» не имеет единого version identity.
+| Engine | Result | Evidence |
+|---|---|---|
+| SQLite 3.51.0 | PASS LIVE | Canonical schema+seed применены дважды: 92 tables, FK errors 0, integrity `ok`, 3 plans. |
+| MySQL 8.4.11 | PASS LIVE | Canonical schema+seed применены дважды: 92 tables, non-InnoDB 0, 128 FK, 3 plans. |
+| MariaDB 11.4.12 | PASS LIVE | Canonical schema+seed применены дважды: 92 tables, non-InnoDB 0, 128 FK, 3 plans. |
 
-Статус: **структурно PASS на SQLite, release contract FAIL**.
+`VERSION=0.4.0`, `SCHEMA_VERSION=0.3.62`, latest migration `0.3.62_broadcast_delivery_leases.sql` и signed manifest согласованы.
 
-### 0.3.42 → все migrations → latest schema
+### 0.3.42 → все новые migrations → latest schema
 
-- На SQLite fixture 0.3.42 последовательно проведена через migrations.
-- Результат: 92 upgraded tables против 92 fresh tables; после нормализации — 0 schema differences; foreign key errors — 0.
-- Repeat-safe migration, preservation business rows, orphan-abort atomicity и сохранение custom index/trigger проходят в `db_sqlite` (`22/22`).
-- SQLite repair test читает текущую canonical schema и потому способен раньше времени добавить будущие columns; это маскирует отсутствующую `0.3.62` в version contract и не заменяет реальный release-builder test.
-- На MySQL/MariaDB путь 0.3.42 → latest для текущего дерева не выполнен.
+Есть два разных входа, которые нельзя смешивать:
 
-Статус: **SQLite manual migration PASS; official package path FAIL; MySQL/MariaDB NOT RUN**.
+| Input | SQLite | MySQL 8.4.11 | MariaDB 11.4.12 | Resulting schema vs fresh |
+|---|---|---|---|---|
+| Canonical `tests/Fixtures/0.3.42/` | PASS LIVE: 20 migrations дважды, 92 tables, FK 0, integrity `ok`, synthetic business row сохранён | 25/25 PASS* | 25/25 PASS* | SQLite semantic diff 0; server parity PASS* |
+| Фактические release-файлы `0.3.42` | PRIOR FAIL: DB `17/22`, signed ZIP `47/48`, `database table is locked` | FAIL LIVE: legacy initialization `ERROR 1064` у `row_number`/`column_number`; PRIOR gate `24/25` | FAIL LIVE: та же DDL ошибка; PRIOR gate `24/25` | **NOT REACHED** |
+
+Fixture provenance check: `schema.sql`, `schema.sqlite.sql` и `seed.sql` в test fixture не совпадают с реальным release archive; совпал только `seed.sqlite.sql`. Поэтому зелёный canonical path не является доказательством upgrade с объявленного `min_app_version=0.3.42`.
+
+Статус migration path: **FAIL**. Fresh install latest проходит, но обязательный released `0.3.42 → 0.4.0` не проходит ни SQLite gate, ни server-engine gate; resulting schemas для реального пути сравнить невозможно.
 
 ## SQLite/MySQL status
 
-| Контур | Текущий результат | Допустимый вывод |
+| Контур | Результат | Proof boundary |
 |---|---|---|
-| PHP 8.2 + SQLite release gate | 187 PASS, 5 FAIL из 192; lint 272 PASS | Release gate красный. |
-| PHP 8.3 + SQLite release gate | 187 PASS, 5 FAIL из 192; lint 272 PASS | Ошибка воспроизводима между PHP versions. |
-| SQLite DB suite | 22/22 PASS | Fresh/upgrade structural evidence для SQLite есть. |
-| Legacy suite PHP 8.2/8.3 | 350/350 PASS на каждом | Legacy behavior в охваченном контуре не сломан. |
-| Current MySQL 8.4 | NOT RUN: отсутствуют `TEST_MYSQL_*`/service | Нельзя объявлять PASS или parity. |
-| Current MariaDB 11.4 | NOT RUN: отсутствуют `TEST_MYSQL_*`/service | Нельзя объявлять PASS или parity. |
-| Старые DB reports | 21/21 PASS до текущих broadcast/revoke edits | Только историческая справка, не evidence текущего checkout. |
+| Product PHP 8.3.33 lint | 214/214 PASS LIVE | Реальный payload без tests. |
+| PHP 8.2.32 + SQLite mandatory | 198/198 PASS* | RETAINED, не live; report не содержит commit/tree identity. |
+| PHP 8.3.31 + SQLite mandatory | 198/198 PASS* | RETAINED, не live; report не содержит commit/tree identity. |
+| SQLite fresh/repeat latest | PASS LIVE | 92 tables; FK 0; integrity `ok`. |
+| SQLite canonical fixture upgrade | PASS LIVE | 92 tables; 0 schema diff/FK errors; business row preserved; не фактический release input. |
+| SQLite real `0.3.42` upgrade | 17/22 FAIL; signed path 47/48 FAIL (PRIOR LIVE) | `database table is locked`; latest/resulting-schema comparison NOT REACHED. |
+| MySQL 8.4.11 fresh/repeat | PASS LIVE | 92 InnoDB tables; 128 FK; seed stable. |
+| MariaDB 11.4.12 fresh/repeat | PASS LIVE | 92 InnoDB tables; 128 FK; seed stable. |
+| MySQL 8.4.11 canonical DB gate | 25/25 × PHP 8.2/8.3 PASS* | RETAINED exact versions; current live full suite NOT RUN. |
+| MariaDB 11.4.12 canonical DB gate | 25/25 × PHP 8.2/8.3 PASS* | RETAINED exact versions; current live full suite NOT RUN. |
+| MySQL 8.4.11 real legacy input | FAIL LIVE; PRIOR gate 24/25 | Legacy `schema.sql` syntax error; upgrade/latest parity NOT REACHED. |
+| MariaDB 11.4.12 real legacy input | FAIL LIVE; PRIOR gate 24/25 | Legacy `schema.sql` syntax error; upgrade/latest parity NOT REACHED. |
 
-Отдельно: текущий DB contract содержит 23 MySQL tests, включая расширенный revoke concurrency contract; старые 21-test отчёты объективно не покрывают текущий набор.
+Итог SQLite/MySQL parity: **fresh latest PASS; released legacy upgrade FAIL**. Retained canonical reports не закрывают реальный release path.
 
 ## Concurrency status
 
-| Сценарий | SQLite/fake evidence | MySQL/MariaDB | Вывод |
-|---|---|---|---|
-| Duplicate webhook | PASS: one terminal/business effect | NOT RUN | Partial release proof |
-| Parallel add-ons | PASS: все device/traffic deltas сохранены | NOT RUN | Partial release proof |
-| Parallel renewal | PASS: two renewals `+60`; renewal+promo additive | NOT RUN | Partial release proof |
-| Parallel provisioning | PASS: one remote effect/notification | NOT RUN | Partial release proof |
-| Parallel revoke | PASS: пятисценарный process-shared contract | NOT RUN | Partial release proof |
-| Telegram replay | PASS: duplicate update one effect | NOT RUN | Partial DB proof |
-| Broadcast workers | PASS для simultaneous claim/stale lease; two accepted sends после remote timeout/crash | NOT RUN | Atomic claim fixed, exactly-once не доказан |
-| Ticket close/reply | PASS: one winner, loser conflict без side effects | NOT RUN | Partial release proof |
-| Updater lock | PASS: in-process, OS/DB и separate-process lock | NOT RUN | Gate всё равно красный |
-| Import claim | PASS: one claim, stale recovery | NOT RUN | Partial release proof |
+Все строки `PASS*` ниже основаны на RETAINED process-level reports/docs; они не были повторно запущены в текущем turn.
 
-Deadlock/lock-wait budgets для MySQL/MariaDB не проверены. Отсутствие зависания в SQLite не переносится автоматически на InnoDB.
+| Сценарий | SQLite/fake | MySQL 8.4 / MariaDB 11.4 | Вывод |
+|---|---|---|---|
+| Duplicate webhook | PASS* | PASS* | Один terminal/business effect. |
+| Parallel add-ons | PASS* | PASS* | Device/traffic deltas не теряются. |
+| Parallel renewal | PASS* | PASS* | Два renewal `+60`; renewal+promo additive. |
+| Parallel provisioning | PASS* | PASS* | Один remote effect/notification. |
+| Parallel revoke | PASS* | PASS* | Desired-version/five-scenario contract. |
+| Telegram replay | PASS* | PASS* | Один update/action effect. |
+| Broadcast workers | PASS* | PASS* | Непересекающиеся claims; stale lease reclaim. Exactly-once после ambiguous remote accept невозможен. |
+| Ticket close/reply | PASS* | PASS* | Один winner; loser без side effects. |
+| Updater lock | PASS* | DB claim schema PASS* | In-process, OS/DB и separate-process serialization. |
+| Import claim | PASS* | PASS* | Один claim; stale recovery. |
+
+Retained InnoDB proof также заявляет deterministic deadlock, rollback каждого failed attempt, ровно 3 attempts, отсутствие duplicate increment и durable `retry_exhausted` для driver code 1205.
 
 ## Fault injection status
 
-| Точка падения | Результат на SQLite/fakes | Остаточный риск |
+| Точка падения | Результат | Остаточный риск |
 |---|---|---|
-| После payment verification | PASS: recoverable state, no duplicate effect | MySQL not run |
-| После payment DB commit | PASS: retry/reconcile идемпотентен | MySQL not run |
-| Во время provisioning | PASS: lease/retry сохраняет desired state | MySQL not run |
-| После remote provisioning | PASS: remote ID/reconcile не дублирует notify | MySQL not run |
-| Во время revoke | PASS: pending/partial/stale retry closes desired nodes | MySQL not run |
-| Во время backup | PASS: plaintext-ready/cleanup failure учитываются и recoverable | Production filesystem not run |
-| Во время updater | Phase checkpoints PASS и состояние честно recoverable | Пять иных updater tests FAIL; package contract broken |
-| Во время recurring charge | PASS: timeout/local crash/grace/reconcile, duplicate charge исключён в fake | Real provider/MySQL not run |
+| После payment verification | PASS* — recoverable state, no duplicate effect | Final signed-tag rerun required. |
+| После payment DB commit | PASS* — retry/reconcile idempotent | Real provider NOT RUN. |
+| Во время provisioning | PASS* — lease/desired state survives | Real 3X-UI NOT RUN. |
+| После remote provisioning | PASS* — remote id/reconcile avoids duplicate notify | Provider ambiguity remains deployment-dependent. |
+| Во время revoke | PASS* — pending/partial/stale recovery | Real 3X-UI NOT RUN. |
+| Во время backup | PASS* — private temp/checkpoint/cleanup recovery | Production filesystem/aaPanel NOT RUN. |
+| Во время updater | Canonical checkpoint faults PASS*; real legacy signed path FAIL | Production migration input, key/trust chain и tagged full-matrix gate не закрыты. |
+| Во время recurring charge | PASS* — timeout/crash/grace/reconcile | Real YooKassa recurring capability NOT RUN; feature default-off. |
 
 ## Security status
 
-| Corpus | Результат |
+| Corpus | Result |
 |---|---|
-| Encoded paths / canonical path | PASS |
-| RBAC deny-by-default / zero-side-effect | PASS |
-| SSRF IPv4/IPv6/private/reserved/mixed DNS | PASS |
-| Redirects / authority credential stripping | PASS |
-| DNS rebinding | PASS |
-| Oversized HTTP response | PASS |
-| ZIP traversal / symlink / bomb | PASS |
-| Session revoke / auth epoch / one-time links | PASS |
-| OTP throttling / concurrent issuance | PASS |
-| Telegram roles / composite forum scope / audit | PASS |
-| Updater manifest mutation branch corpus | **FAIL: 5 fixture branches не достигают ожидаемых checks** |
-
-Новые exploitable authorization, SSRF, ZIP traversal или secret-leak bypass в проверенном локальном контуре не обнаружены. Это ограниченный отрицательный результат, а не доказательство безопасности production deployment.
+| Encoded paths / canonical path | PASS* |
+| RBAC deny-by-default / no side effect | PASS* |
+| SSRF private/reserved IPv4/IPv6/mixed DNS | PASS* |
+| Redirects / credential authority | PASS* |
+| DNS rebinding / IP pinning | PASS* |
+| Oversized HTTP response | PASS* |
+| ZIP traversal / absolute/backslash / symlink / case duplicate / bomb | PASS* (`48/48` ZIP suite aggregate) |
+| Session revoke / auth epoch / one-time capabilities | PASS* |
+| OTP throttling / concurrent issuance | PASS* |
+| Telegram roles / composite forum scope / audit | PASS* |
+| Package private key/token/debug scan | PASS LIVE — candidates 0 |
+| Production secrets/logs/proxy/aaPanel | NOT RUN |
 
 ## Release blockers
 
-1. **RB-01: обязательный release gate не зелёный.** Исправить или корректно пересобрать пять updater fixture tests и получить полный PASS на обеих поддерживаемых PHP versions.
-2. **RB-02: broken schema version/package path.** Согласовать `SCHEMA_VERSION`, canonical schemas и `0.3.62_broadcast_delivery_leases.sql`; release builder должен принять полный migration set, а package upgrade test — пройти из 0.3.42.
-3. **RB-03: отсутствует текущий MySQL/MariaDB evidence.** Запустить свежие install/upgrade, 23 DB tests, concurrency и fault injection на заявленных MySQL 8.4 и MariaDB 11.4; missing service не является skip/pass.
-4. **RB-04: checkout не является воспроизводимым release artifact.** Закоммитить согласованное дерево, включить migration/docs/tests, получить clean status, release tag и проверяемый commit provenance. Историю T01–T20 задним числом не реконструировать; provenance limitation оставить явной.
+1. **RB-FINAL-01 — broken released `0.3.42 → 0.4.0` migration path.** Реальный SQLite input падает с `database table is locked`; фактический server DDL не принимается MySQL/MariaDB из-за `row_number`/`column_number`. Исправить production migration/init path и добиться fresh/repeat/upgrade/schema-parity на фактических release-файлах; отсутствие DB service должно быть FAIL, не SKIP.
+2. **RB-FINAL-02 — legacy test fixtures не представляют release `0.3.42`.** Заменить/перегенерировать fixture из проверяемого release archive, закрепить hashes/provenance и повторить SQLite signed-package path, MySQL 8.4.11 и MariaDB 11.4.12. Canonical-only green reports недействительны как upgrade proof.
+3. **RB-FINAL-03 — tagged release workflow не требует full DB matrix.** Artifact-build job должен зависеть от успешных PHP 8.2/8.3 × SQLite/MySQL/MariaDB gates; текущий `.github/workflows/release.yml` запускает только SQLite. Clean-environment Compose wrapper также должен запускать каждый engine без неявных variables другого engine.
+4. **RB-FINAL-04 — нет production publisher key chain.** Создать/использовать offline production Ed25519 publishing key, provision trusted external public keyring, пересобрать и независимо проверить package. Synthetic `rc-0.4.0-local-evidence` недопустим как production key.
+5. **RB-FINAL-05 — tag `v0.4.0` unsigned.** Выпуск должен исходить из криптографически подписанного production tag/ref; `git verify-tag` обязан пройти. Нельзя молча объявить текущий unsigned tag production provenance.
+6. **RB-FINAL-06 — final gate не привязан к выпускаемому tree.** Повторить mandatory matrix от подписанного production tag и сохранить reports с commit SHA, tree hash или release manifest digest. Нужны 0 FAIL, 0 SKIP, 0 XFAIL/XPASS.
+7. **RB-FINAL-07 — contradictory release evidence documentation.** Перед публикацией согласовать `docs/T07_RELEASE_GATE.md`, `docs/DB_RUNTIME_PROOF.md` и machine reports; authoritative counts, fixture provenance и runtime status должны быть однозначны.
 
-До снятия RB-01–RB-04 нельзя утверждать SQLite/MySQL parity, полный Definition of Done T07/T11 или готовность обновления 0.3.42 → 0.4.0.
+Оставшиеся исходные Medium/Low — SUB-01, SUB-02, SUB-03, CRON-01, ADMIN-01, INFRA-04, CSPR-06, PRIV-01 и partial FUB-09/CSPR-04 — не скрыты. После снятия release blockers они потребуют отдельного письменного risk acceptance; recurring billing должен оставаться default-off до provider/deployment validation.
 
 ## Можно ли выпускать production release
 
-Нет. Основные security boundaries в SQLite/fake контуре существенно улучшены и большая часть исходных High закрыта, но выпускаемый артефакт сейчас не проходит собственный mandatory gate, имеет противоречивую schema/migration version, не доказан на production DB engines и не соответствует чистому идентифицируемому commit.
+Нет. Модернизация устранила 12 из 13 исходных High, но updater/migration finding получил `REGRESSION`: заявленный released `0.3.42 → 0.4.0` path не проходит. Дополнительно отсутствуют обязательная full-DB dependency tagged workflow, production authenticity и привязанная к выпускаемому tree evidence chain. До закрытия RB-FINAL-01–RB-FINAL-07 выпускать `0.4.0` как production release нельзя.
 
 NOT RELEASE READY
-
----
-
-## Release-candidate closure addendum — 2026-08-28
-
-The findings and `NOT RUN` values above are the pre-RB-03/RB-04 audit snapshot.
-They remain as historical evidence and are not silently rewritten. The current
-0.4.0 candidate supersedes that release decision with these verified results:
-
-- PHP 8.2.32 and 8.3.31 mandatory SQLite gates: `198/198 PASS`, zero skips on
-  each runtime;
-- MySQL 8.4.11 mandatory DB gate: `25/25 PASS`, zero skips on each PHP runtime;
-- MariaDB 11.4.12 mandatory DB gate: `25/25 PASS`, zero skips on each PHP
-  runtime;
-- fresh initialization, repeated initialization and real 0.3.42 upgrade match
-  the fresh current schema on both server engines;
-- all required two-process concurrency scenarios pass on both engines;
-- deterministic deadlock, bounded retry, rollback, no duplicate effect and
-  explicit retry exhaustion pass on both engines;
-- package builder records real tagged commit provenance and produces a stable
-  canonical manifest/payload contract from a clean tree.
-
-Machine-readable evidence is retained under `docs/evidence/0.4.0/`; the exact
-runtime and coverage explanation is in `docs/DB_RUNTIME_PROOF.md`.
-
-The pre-RC T01-T20 history limitation still applies. No artificial commits were
-created to reconstruct it. The portable candidate repository begins with one
-honest root snapshot commit and documents the unavailable earlier history.
-
-RB-03 and RB-04 are closed for the tagged local release candidate. This does not
-assert production deployment, production provider or production-secret
-validation.
-
-RELEASE CANDIDATE READY

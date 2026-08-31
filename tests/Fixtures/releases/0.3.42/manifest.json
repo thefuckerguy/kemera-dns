@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "release_version": "0.3.42",
+  "source_archive": {
+    "filename": "vpn-cabinet-aaPanel-v0.3.42.zip",
+    "sha256": "8bfb0ad5b9f7c9a148662083988c9acd8695767b5e648eb673b03d044f732f0f",
+    "size": 1356618
+  },
+  "files": {
+    "schema.sql": {
+      "archive_path": "database/schema.sql",
+      "sha256": "5de3ce1d2d3f2fa337d9efac6f1bfa91c9a8384657a8e0fadec377684ba33034",
+      "size": 46384
+    },
+    "schema.sqlite.sql": {
+      "archive_path": "database/schema.sqlite.sql",
+      "sha256": "b77e043102ebc707bd762adb0c5b233985116e4b6b6ffdd00194d0dd24459cba",
+      "size": 35688
+    },
+    "seed.sql": {
+      "archive_path": "database/seed.sql",
+      "sha256": "cf65fe72cf2abd9a696c47291926ae73f9685c415ca207179d36037a63481258",
+      "size": 3255
+    },
+    "seed.sqlite.sql": {
+      "archive_path": "database/seed.sqlite.sql",
+      "sha256": "ad9ad6cb170a92b4b88b6e94efa722396d57dff5708e7f1f9c21093182d63c95",
+      "size": 3204
+    }
+  }
+}

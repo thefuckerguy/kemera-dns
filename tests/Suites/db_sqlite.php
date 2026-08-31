@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Vpn\Cabinet\Tests\Framework\TestContext;
 use Vpn\Cabinet\Tests\Framework\TestSuite;
 use Vpn\Cabinet\Database\SchemaComparator;
+use Vpn\Cabinet\Tests\Support\LegacyReleaseFixture;
 use Vpn\Cabinet\Tests\Support\SchemaContract;
 use Vpn\Cabinet\Tests\Support\SyntheticSchemaRows;
 use Vpn\Cabinet\Tests\Support\TestDatabase;
@@ -56,6 +57,18 @@ return static function (TestSuite $suite): void {
         }
     };
 
+    $suite->test('LEGACY-PROVENANCE-0.3.42 immutable fixtures match pinned release entry hashes', static function (TestContext $test): void {
+        $verified = LegacyReleaseFixture::verifyFixtures();
+        $test->assertSame(
+            ['schema.sql', 'schema.sqlite.sql', 'seed.sql', 'seed.sqlite.sql'],
+            array_keys($verified),
+        );
+        $sourceArchive = trim((string) getenv('TEST_LEGACY_RELEASE_ARCHIVE'));
+        if ($sourceArchive !== '') {
+            $test->assertSame($verified, LegacyReleaseFixture::verifyArchive($sourceArchive));
+        }
+    });
+
     $suite->test('REG-02-A fresh latest schema is canonical and repair is a row-preserving no-op', static function (TestContext $test) use ($canonicalContract, $rowCounts, $assertReg02Contract): void {
         $pdo = TestDatabase::sqlite($test);
         $before = $rowCounts($pdo);
@@ -66,11 +79,11 @@ return static function (TestSuite $suite): void {
         $test->assertTrue(count($tables) >= 50, 'SQLite fresh schema is unexpectedly incomplete');
     });
 
-    $suite->test('REG-02-B real 0.3.42 schema upgrades to normalized latest without losing rows', static function (TestContext $test) use ($canonicalContract, $rowCounts, $assertReg02Contract): void {
+    $suite->test('UPGRADE-REAL-0.3.42-SQLITE-DIRECT exact release schema repairs without SQLite schema lock', static function (TestContext $test) use ($canonicalContract, $rowCounts, $assertReg02Contract): void {
         $pdo = TestDatabase::sqliteFromSchema(
             $test,
-            BASE_PATH . '/tests/Fixtures/0.3.42/schema.sqlite.sql',
-            BASE_PATH . '/tests/Fixtures/0.3.42/seed.sqlite.sql',
+            BASE_PATH . '/tests/Fixtures/releases/0.3.42/schema.sqlite.sql',
+            BASE_PATH . '/tests/Fixtures/releases/0.3.42/seed.sqlite.sql',
         );
         TestDatabase::applyMigrations(
             $pdo,
@@ -88,8 +101,8 @@ return static function (TestSuite $suite): void {
     $suite->test('REG-02-C complete migration chain is repeat-safe after repair', static function (TestContext $test) use ($canonicalContract, $rowCounts, $assertReg02Contract): void {
         $pdo = TestDatabase::sqliteFromSchema(
             $test,
-            BASE_PATH . '/tests/Fixtures/0.3.42/schema.sqlite.sql',
-            BASE_PATH . '/tests/Fixtures/0.3.42/seed.sqlite.sql',
+            BASE_PATH . '/tests/Fixtures/releases/0.3.42/schema.sqlite.sql',
+            BASE_PATH . '/tests/Fixtures/releases/0.3.42/seed.sqlite.sql',
         );
         TestDatabase::applyMigrations($pdo, '0.3.43_rbac_deny_default.sql');
         $afterFirst = $rowCounts($pdo);
@@ -101,8 +114,8 @@ return static function (TestSuite $suite): void {
     $suite->test('REG-02 partial 0.3.43-0.3.48 state is forward-repairable and repeat-safe', static function (TestContext $test) use ($canonicalContract, $rowCounts, $assertReg02Contract): void {
         $pdo = TestDatabase::sqliteFromSchema(
             $test,
-            BASE_PATH . '/tests/Fixtures/0.3.42/schema.sqlite.sql',
-            BASE_PATH . '/tests/Fixtures/0.3.42/seed.sqlite.sql',
+            BASE_PATH . '/tests/Fixtures/releases/0.3.42/schema.sqlite.sql',
+            BASE_PATH . '/tests/Fixtures/releases/0.3.42/seed.sqlite.sql',
         );
         TestDatabase::applyMigrations(
             $pdo,
@@ -123,8 +136,8 @@ return static function (TestSuite $suite): void {
     $suite->test('REG-02-D synthetic rows survive every canonical table rebuild and repaired FKs reject orphans', static function (TestContext $test) use ($canonicalContract, $rowCounts, $assertReg02Contract): void {
         $pdo = TestDatabase::sqliteFromSchema(
             $test,
-            BASE_PATH . '/tests/Fixtures/0.3.42/schema.sqlite.sql',
-            BASE_PATH . '/tests/Fixtures/0.3.42/seed.sqlite.sql',
+            BASE_PATH . '/tests/Fixtures/releases/0.3.42/schema.sqlite.sql',
+            BASE_PATH . '/tests/Fixtures/releases/0.3.42/seed.sqlite.sql',
         );
         TestDatabase::applyMigrations(
             $pdo,
@@ -158,8 +171,8 @@ return static function (TestSuite $suite): void {
     $suite->test('REG-02 incompatible legacy FK data aborts atomically without row loss', static function (TestContext $test) use ($rowCounts): void {
         $pdo = TestDatabase::sqliteFromSchema(
             $test,
-            BASE_PATH . '/tests/Fixtures/0.3.42/schema.sqlite.sql',
-            BASE_PATH . '/tests/Fixtures/0.3.42/seed.sqlite.sql',
+            BASE_PATH . '/tests/Fixtures/releases/0.3.42/schema.sqlite.sql',
+            BASE_PATH . '/tests/Fixtures/releases/0.3.42/seed.sqlite.sql',
         );
         TestDatabase::applyMigrations(
             $pdo,
@@ -185,7 +198,7 @@ return static function (TestSuite $suite): void {
     });
 
     $suite->test('REG-02 rebuild restores non-canonical indexes and triggers without hiding canonical drift', static function (TestContext $test) use ($rowCounts): void {
-        $pdo = TestDatabase::sqliteFromSchema($test, BASE_PATH . '/tests/Fixtures/0.3.42/schema.sqlite.sql');
+        $pdo = TestDatabase::sqliteFromSchema($test, BASE_PATH . '/tests/Fixtures/releases/0.3.42/schema.sqlite.sql');
         TestDatabase::applyMigrations(
             $pdo,
             '0.3.43_rbac_deny_default.sql',

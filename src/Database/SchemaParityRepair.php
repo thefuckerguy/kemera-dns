@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Vpn\Cabinet\Database;
 
 use PDO;
+use PDOStatement;
 use RuntimeException;
 use Throwable;
 
@@ -17,11 +18,16 @@ use Throwable;
  */
 final class SchemaParityRepair
 {
-    public static function apply(PDO $pdo, string $sqliteSchemaPath, string $mysqlSchemaPath): void
+    public static function apply(
+        PDO $pdo,
+        string $sqliteSchemaPath,
+        string $mysqlSchemaPath,
+        ?callable $faultInjector = null,
+    ): void
     {
         $driver = (string) $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
         if ($driver === 'sqlite') {
-            self::applySqlite($pdo, $sqliteSchemaPath);
+            self::applySqlite($pdo, $sqliteSchemaPath, $faultInjector);
             return;
         }
         if ($driver === 'mysql') {
@@ -31,7 +37,7 @@ final class SchemaParityRepair
         throw new RuntimeException('REG-02 repair does not support database driver ' . $driver . '.');
     }
 
-    private static function applySqlite(PDO $pdo, string $schemaPath): void
+    private static function applySqlite(PDO $pdo, string $schemaPath, ?callable $faultInjector): void
     {
         if ($pdo->inTransaction()) {
             throw new RuntimeException('REG-02 SQLite repair requires its own transaction boundary.');
@@ -55,6 +61,7 @@ final class SchemaParityRepair
 
         $canonicalTables = self::sqliteObjects($canonical, 'table');
         $canonicalIndexes = self::sqliteObjects($canonical, 'index');
+        $actualIndexes = self::sqliteObjects($pdo, 'index');
         $tablesToRebuild = [];
         foreach ($canonicalTables as $table => $_object) {
             if (!isset($actual[$table])) {
@@ -67,22 +74,29 @@ final class SchemaParityRepair
 
         $customIndexes = self::customIndexes($pdo, $actual, $expected, $canonicalIndexes, $tablesToRebuild);
         $triggers = self::sqliteTriggers($pdo, $tablesToRebuild);
+        $canonicalIndexPlan = self::planCanonicalIndexes(
+            $actualIndexes,
+            $canonicalIndexes,
+            $tablesToRebuild,
+        );
         $rowCounts = [];
         foreach (array_keys($actual) as $table) {
             $rowCounts[$table] = self::rowCount($pdo, $table);
         }
         $sequences = self::sqliteSequences($pdo, $tablesToRebuild);
-        $foreignKeysWereEnabled = (int) $pdo->query('PRAGMA foreign_keys')->fetchColumn() === 1;
+        $foreignKeysWereEnabled = (int) self::queryColumn($pdo, 'PRAGMA foreign_keys') === 1;
 
         // SQLite only accepts a foreign_keys mode change outside a transaction.
         $pdo->exec('PRAGMA foreign_keys=OFF');
-        if ((int) $pdo->query('PRAGMA foreign_keys')->fetchColumn() !== 0) {
+        if ((int) self::queryColumn($pdo, 'PRAGMA foreign_keys') !== 0) {
             throw new RuntimeException('REG-02 could not enter the SQLite rebuild mode.');
         }
 
         $committed = false;
+        $transactionStarted = false;
         try {
             $pdo->exec('BEGIN IMMEDIATE');
+            $transactionStarted = true;
 
             foreach ($canonicalTables as $table => $object) {
                 if (isset($actual[$table])) {
@@ -104,7 +118,7 @@ final class SchemaParityRepair
                 );
             }
 
-            self::synchronizeCanonicalIndexes($pdo, $canonicalIndexes);
+            self::executeCanonicalIndexPlan($pdo, $canonicalIndexPlan, $faultInjector);
             foreach ($customIndexes as $sql) {
                 $pdo->exec($sql);
             }
@@ -117,7 +131,7 @@ final class SchemaParityRepair
                     throw new RuntimeException('REG-02 row-count mismatch after rebuilding ' . $table . '.');
                 }
             }
-            $foreignKeyErrors = $pdo->query('PRAGMA foreign_key_check')->fetchAll(PDO::FETCH_ASSOC);
+            $foreignKeyErrors = self::queryAll($pdo, 'PRAGMA foreign_key_check');
             if ($foreignKeyErrors !== []) {
                 throw new RuntimeException(
                     'REG-02 foreign-key compatibility check failed: '
@@ -126,20 +140,23 @@ final class SchemaParityRepair
             }
             self::assertCanonicalContract(SchemaComparator::capture($pdo), $expected);
             $pdo->exec('COMMIT');
+            $transactionStarted = false;
             $committed = true;
         } catch (Throwable $exception) {
-            if ($pdo->inTransaction()) {
+            if ($transactionStarted) {
                 $pdo->exec('ROLLBACK');
+                $transactionStarted = false;
             }
             throw $exception;
         } finally {
-            if (!$committed && $pdo->inTransaction()) {
+            if (!$committed && $transactionStarted) {
                 $pdo->exec('ROLLBACK');
+                $transactionStarted = false;
             }
             $pdo->exec('PRAGMA foreign_keys=' . ($foreignKeysWereEnabled ? 'ON' : 'OFF'));
         }
 
-        if ($foreignKeysWereEnabled && (int) $pdo->query('PRAGMA foreign_keys')->fetchColumn() !== 1) {
+        if ($foreignKeysWereEnabled && (int) self::queryColumn($pdo, 'PRAGMA foreign_keys') !== 1) {
             throw new RuntimeException('REG-02 did not restore SQLite foreign key enforcement.');
         }
     }
@@ -212,9 +229,10 @@ final class SchemaParityRepair
         if (self::rowCount($pdo, $temporary) !== $expectedRows) {
             throw new RuntimeException('REG-02 copy count mismatch for ' . $table . '.');
         }
-        $foreignKeyErrors = $pdo->query(
+        $foreignKeyErrors = self::queryAll(
+            $pdo,
             'PRAGMA foreign_key_check(' . self::sqliteIdentifier($temporary) . ')'
-        )->fetchAll(PDO::FETCH_ASSOC);
+        );
         if ($foreignKeyErrors !== []) {
             throw new RuntimeException(
                 'REG-02 data in ' . $table . ' is incompatible with canonical foreign keys: '
@@ -230,28 +248,65 @@ final class SchemaParityRepair
             $statement = $pdo->prepare('UPDATE sqlite_sequence SET seq=? WHERE name=?');
             $statement->execute([$sequence, $table]);
             if ($statement->rowCount() === 0) {
-                $pdo->prepare('INSERT INTO sqlite_sequence (name,seq) VALUES (?,?)')->execute([$table, $sequence]);
+                $insert = $pdo->prepare('INSERT INTO sqlite_sequence (name,seq) VALUES (?,?)');
+                $insert->execute([$table, $sequence]);
+                $insert->closeCursor();
             }
+            $statement->closeCursor();
         }
     }
 
-    /** @param array<string,array{table:string,sql:string}> $canonicalIndexes */
-    private static function synchronizeCanonicalIndexes(PDO $pdo, array $canonicalIndexes): void
+    /**
+     * Read/plan phase: all sqlite_master cursors are consumed before any DDL.
+     *
+     * @param array<string,array{table:string,sql:string}> $actualIndexes
+     * @param array<string,array{table:string,sql:string}> $canonicalIndexes
+     * @param list<string> $tablesToRebuild
+     * @return list<array{name:string,drop:bool,create:string}>
+     */
+    private static function planCanonicalIndexes(
+        array $actualIndexes,
+        array $canonicalIndexes,
+        array $tablesToRebuild,
+    ): array
     {
+        $rebuiltTables = array_fill_keys($tablesToRebuild, true);
+        $plan = [];
         foreach ($canonicalIndexes as $name => $index) {
-            $statement = $pdo->prepare("SELECT tbl_name,sql FROM sqlite_master WHERE type='index' AND name=?");
-            $statement->execute([$name]);
-            $existing = $statement->fetch(PDO::FETCH_ASSOC);
-            if ($existing !== false) {
-                if (
-                    (string) $existing['tbl_name'] === $index['table']
-                    && self::normalizeSql((string) $existing['sql']) === self::normalizeSql($index['sql'])
-                ) {
-                    continue;
-                }
-                $pdo->exec('DROP INDEX ' . self::sqliteIdentifier($name));
+            $existing = $actualIndexes[$name] ?? null;
+            $tableRebuilt = isset($rebuiltTables[$index['table']]);
+            if (
+                !$tableRebuilt
+                && $existing !== null
+                && $existing['table'] === $index['table']
+                && self::normalizeSql($existing['sql']) === self::normalizeSql($index['sql'])
+            ) {
+                continue;
             }
-            $pdo->exec($index['sql']);
+            $plan[] = [
+                'name' => $name,
+                'drop' => !$tableRebuilt && $existing !== null,
+                'create' => $index['sql'],
+            ];
+        }
+        return $plan;
+    }
+
+    /**
+     * Execute phase: performs only the already planned DDL, with no metadata reads.
+     *
+     * @param list<array{name:string,drop:bool,create:string}> $plan
+     */
+    private static function executeCanonicalIndexPlan(PDO $pdo, array $plan, ?callable $faultInjector): void
+    {
+        foreach ($plan as $operation) {
+            if ($operation['drop']) {
+                $pdo->exec('DROP INDEX ' . self::sqliteIdentifier($operation['name']));
+                if ($faultInjector !== null) {
+                    $faultInjector('after_schema_index_drop:' . $operation['name']);
+                }
+            }
+            $pdo->exec($operation['create']);
         }
     }
 
@@ -273,10 +328,11 @@ final class SchemaParityRepair
             return [];
         }
         $tableSet = array_fill_keys($tablesToRebuild, true);
-        $rows = $pdo->query(
+        $rows = self::queryAll(
+            $pdo,
             "SELECT name,tbl_name,sql FROM sqlite_master
              WHERE type='index' AND sql IS NOT NULL ORDER BY name"
-        )->fetchAll(PDO::FETCH_ASSOC);
+        );
         $preserve = [];
         foreach ($rows as $row) {
             $name = (string) $row['name'];
@@ -341,9 +397,10 @@ final class SchemaParityRepair
         }
         $set = array_fill_keys($tables, true);
         $triggers = [];
-        foreach ($pdo->query(
+        foreach (self::queryAll(
+            $pdo,
             "SELECT tbl_name,sql FROM sqlite_master WHERE type='trigger' AND sql IS NOT NULL ORDER BY name"
-        )->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        ) as $row) {
             if (isset($set[(string) $row['tbl_name']])) {
                 $triggers[] = (string) $row['sql'];
             }
@@ -354,14 +411,15 @@ final class SchemaParityRepair
     /** @param list<string> $tables @return array<string,int> */
     private static function sqliteSequences(PDO $pdo, array $tables): array
     {
-        if ($tables === [] || (int) $pdo->query(
+        if ($tables === [] || (int) self::queryColumn(
+            $pdo,
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='sqlite_sequence'"
-        )->fetchColumn() === 0) {
+        ) === 0) {
             return [];
         }
         $set = array_fill_keys($tables, true);
         $sequences = [];
-        foreach ($pdo->query('SELECT name,seq FROM sqlite_sequence')->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        foreach (self::queryAll($pdo, 'SELECT name,seq FROM sqlite_sequence') as $row) {
             if (isset($set[(string) $row['name']])) {
                 $sequences[(string) $row['name']] = (int) $row['seq'];
             }
@@ -381,7 +439,7 @@ final class SchemaParityRepair
         );
         $statement->execute([$type]);
         $objects = [];
-        foreach ($statement->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        foreach (self::fetchAllAndClose($statement) as $row) {
             $name = self::identifier((string) $row['name']);
             $objects[$name] = [
                 'table' => self::identifier((string) $row['tbl_name']),
@@ -451,13 +509,14 @@ final class SchemaParityRepair
         foreach ($foreignKeys as [$table, $column, $referencedTable, $referencedColumn]) {
             self::assertMysqlColumn($pdo, $table, $column);
             self::assertMysqlColumn($pdo, $referencedTable, $referencedColumn);
-            $orphans = (int) $pdo->query(
+            $orphans = (int) self::queryColumn(
+                $pdo,
                 'SELECT COUNT(*) FROM ' . self::mysqlIdentifier($table) . ' child LEFT JOIN '
                 . self::mysqlIdentifier($referencedTable) . ' parent ON parent.' . self::mysqlIdentifier($referencedColumn)
                 . '=child.' . self::mysqlIdentifier($column)
                 . ' WHERE child.' . self::mysqlIdentifier($column) . ' IS NOT NULL AND parent.'
                 . self::mysqlIdentifier($referencedColumn) . ' IS NULL'
-            )->fetchColumn();
+            );
             if ($orphans !== 0) {
                 throw new RuntimeException(
                     'REG-02 MySQL foreign-key compatibility failed for ' . $table . '.' . $column . ': ' . $orphans . ' orphan rows.'
@@ -472,7 +531,7 @@ final class SchemaParityRepair
              WHERE table_schema=DATABASE() AND table_name=? AND column_name=?'
         );
         $emailOwnerType->execute(['email_verification_codes', 'user_id']);
-        $emailOwnerDefinition = $emailOwnerType->fetch(PDO::FETCH_ASSOC);
+        $emailOwnerDefinition = self::fetchAndClose($emailOwnerType);
         if (
             !is_array($emailOwnerDefinition)
             || strtolower((string) $emailOwnerDefinition['column_type']) !== 'bigint unsigned'
@@ -490,7 +549,7 @@ final class SchemaParityRepair
                  WHERE constraint_schema=DATABASE() AND constraint_name=?'
             );
             $sameName->execute([$constraint]);
-            if ((int) $sameName->fetchColumn() !== 0) {
+            if ((int) self::fetchColumnAndClose($sameName) !== 0) {
                 throw new RuntimeException('REG-02 MySQL constraint name collision: ' . $constraint . '.');
             }
             $pdo->exec(
@@ -507,10 +566,61 @@ final class SchemaParityRepair
              WHERE table_schema=DATABASE() AND table_name=? AND index_name=?'
         );
         $index->execute(['operational_heartbeats', 'idx_operational_heartbeats_updated']);
-        if ((int) $index->fetchColumn() === 0) {
+        if ((int) self::fetchColumnAndClose($index) === 0) {
             $pdo->exec(
                 'CREATE INDEX idx_operational_heartbeats_updated ON operational_heartbeats (updated_at)'
             );
+        }
+
+        // MySQL 5.7 materialized an extra single-column supporting index for
+        // fk_access_node. The later unique (node_id, remote_idempotency_key)
+        // index covers that FK, but the obsolete index survives ALTERs unless
+        // we remove it explicitly. Fresh 0.3.62 does not contain it.
+        self::dropCoveredMysqlIndex($pdo, 'vpn_accesses', ['node_id']);
+    }
+
+    /** @param list<string> $columns */
+    private static function dropCoveredMysqlIndex(PDO $pdo, string $table, array $columns): void
+    {
+        $statement = $pdo->prepare(
+            'SELECT index_name,non_unique,seq_in_index,column_name
+             FROM information_schema.statistics
+             WHERE table_schema=DATABASE() AND table_name=?
+             ORDER BY index_name,seq_in_index'
+        );
+        $statement->execute([$table]);
+        $groups = [];
+        foreach (self::fetchAllAndClose($statement) as $row) {
+            $name = (string) $row['index_name'];
+            if ($name === 'PRIMARY') {
+                continue;
+            }
+            $groups[$name] ??= [
+                'non_unique' => (int) $row['non_unique'] === 1,
+                'columns' => [],
+            ];
+            $groups[$name]['columns'][(int) $row['seq_in_index']] = (string) $row['column_name'];
+        }
+        foreach ($groups as &$group) {
+            ksort($group['columns']);
+            $group['columns'] = array_values($group['columns']);
+        }
+        unset($group);
+
+        foreach ($groups as $name => $candidate) {
+            if (!$candidate['non_unique'] || $candidate['columns'] !== $columns) {
+                continue;
+            }
+            foreach ($groups as $coveringName => $covering) {
+                if ($coveringName === $name || array_slice($covering['columns'], 0, count($columns)) !== $columns) {
+                    continue;
+                }
+                $pdo->exec(
+                    'ALTER TABLE ' . self::mysqlIdentifier($table)
+                    . ' DROP INDEX ' . self::mysqlIdentifier((string) $name)
+                );
+                return;
+            }
         }
     }
 
@@ -521,7 +631,7 @@ final class SchemaParityRepair
              WHERE table_schema=DATABASE() AND table_name=? AND column_name=?'
         );
         $statement->execute([$table, $column]);
-        if ((int) $statement->fetchColumn() !== 1) {
+        if ((int) self::fetchColumnAndClose($statement) !== 1) {
             throw new RuntimeException('REG-02 MySQL prerequisite is missing: ' . $table . '.' . $column . '.');
         }
     }
@@ -544,12 +654,52 @@ final class SchemaParityRepair
                AND k.referenced_table_name=? AND k.referenced_column_name=? AND r.delete_rule=?'
         );
         $statement->execute([$table, $column, $referencedTable, $referencedColumn, $onDelete]);
-        return (int) $statement->fetchColumn() > 0;
+        return (int) self::fetchColumnAndClose($statement) > 0;
     }
 
     private static function rowCount(PDO $pdo, string $table): int
     {
-        return (int) $pdo->query('SELECT COUNT(*) FROM ' . self::sqliteIdentifier($table))->fetchColumn();
+        return (int) self::queryColumn($pdo, 'SELECT COUNT(*) FROM ' . self::sqliteIdentifier($table));
+    }
+
+    /** @return array<int,array<string,mixed>> */
+    private static function queryAll(PDO $pdo, string $sql): array
+    {
+        return self::fetchAllAndClose($pdo->query($sql));
+    }
+
+    /** @return array<int,array<string,mixed>> */
+    private static function fetchAllAndClose(PDOStatement $statement): array
+    {
+        try {
+            return $statement->fetchAll(PDO::FETCH_ASSOC);
+        } finally {
+            $statement->closeCursor();
+        }
+    }
+
+    private static function queryColumn(PDO $pdo, string $sql): mixed
+    {
+        return self::fetchColumnAndClose($pdo->query($sql));
+    }
+
+    private static function fetchColumnAndClose(PDOStatement $statement): mixed
+    {
+        try {
+            return $statement->fetchColumn();
+        } finally {
+            $statement->closeCursor();
+        }
+    }
+
+    /** @return array<string,mixed>|false */
+    private static function fetchAndClose(PDOStatement $statement): array|false
+    {
+        try {
+            return $statement->fetch(PDO::FETCH_ASSOC);
+        } finally {
+            $statement->closeCursor();
+        }
     }
 
     private static function normalizeSql(string $sql): string

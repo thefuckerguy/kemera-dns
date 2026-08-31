@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "${root}"
+
+find_php_minor() {
+  local version="$1"
+  local configured="$2"
+  local compact="${version/.}"
+  local candidate actual
+  local candidates=(
+    "${configured}"
+    "php${version}"
+    "php${compact}"
+    "/opt/homebrew/opt/php@${version}/bin/php"
+    "/usr/local/opt/php@${version}/bin/php"
+    "/private/tmp/php-vpn-${compact}/php"
+    "/private/tmp/php-vpn-${compact}/bin/php"
+    php
+  )
+  for candidate in "${candidates[@]}"; do
+    [[ -n "${candidate}" ]] || continue
+    if [[ "${candidate}" != */* ]]; then
+      candidate="$(command -v "${candidate}" 2>/dev/null || true)"
+    fi
+    [[ -x "${candidate}" ]] || continue
+    actual="$("${candidate}" -r 'echo PHP_MAJOR_VERSION, ".", PHP_MINOR_VERSION;' 2>/dev/null || true)"
+    if [[ "${actual}" == "${version}" ]]; then
+      printf '%s\n' "${candidate}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+php82="$(find_php_minor 8.2 "${TEST_PHP_82_BINARY:-}" || true)"
+php83="$(find_php_minor 8.3 "${TEST_PHP_83_BINARY:-}" || true)"
+if [[ -z "${php82}" || -z "${php83}" ]]; then
+  exec bash tests/ci/run-release-matrix-docker.sh
+fi
+
+export TEST_PHP_82_BINARY="${php82}"
+export TEST_PHP_83_BINARY="${php83}"
+exec "${php82}" tests/ci/run-release-matrix.php

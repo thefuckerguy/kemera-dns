@@ -12,13 +12,18 @@ final class TestSuite
     private array $tests = [];
     /** @var list<array{name:string,status:string,duration:float,message:string}> */
     private array $results = [];
+    private readonly string $startedAt;
+    private ?string $completedAt = null;
 
     public function __construct(
         private readonly string $name,
         private readonly bool $failOnSkip = true,
         private readonly bool $failOnXfail = false,
         private readonly ?string $testNamePrefix = null,
+        /** @var array<string,mixed> */
+        private readonly array $reportIdentity = [],
     ) {
+        $this->startedAt = gmdate(DATE_ATOM);
     }
 
     public function test(string $name, callable $callback): void
@@ -62,6 +67,7 @@ final class TestSuite
                 $context->cleanup();
             }
         }
+        $this->completedAt = gmdate(DATE_ATOM);
 
         $counts = $this->statusCounts();
         printf(
@@ -80,11 +86,25 @@ final class TestSuite
 
     public function writeJunit(string $path): void
     {
+        $summary = $this->summary();
         $failures = count(array_filter($this->results, static fn (array $result): bool => in_array($result['status'], ['FAIL', 'XPASS'], true)));
         $skipped = count(array_filter($this->results, static fn (array $result): bool => in_array($result['status'], ['SKIP', 'XFAIL'], true)));
         $time = array_sum(array_column($this->results, 'duration'));
         $xml = '<?xml version="1.0" encoding="UTF-8"?>' . "\n";
         $xml .= sprintf('<testsuite name="%s" tests="%d" failures="%d" skipped="%d" time="%.6f">', self::xml($this->name), count($this->results), $failures, $skipped, $time) . "\n";
+        $xml .= "  <properties>\n";
+        foreach ($summary as $name => $value) {
+            if (is_array($value) || is_object($value)) {
+                continue;
+            }
+            if (is_bool($value)) {
+                $value = $value ? 'true' : 'false';
+            } elseif ($value === null) {
+                $value = '';
+            }
+            $xml .= sprintf('    <property name="%s" value="%s" />', self::xml((string) $name), self::xml((string) $value)) . "\n";
+        }
+        $xml .= "  </properties>\n";
         foreach ($this->results as $result) {
             $xml .= sprintf('  <testcase classname="%s" name="%s" time="%.6f">', self::xml($this->name), self::xml($result['name']), $result['duration']);
             if (in_array($result['status'], ['FAIL', 'XPASS'], true)) {
@@ -107,7 +127,7 @@ final class TestSuite
     /**
      * @return array{
      *   suite:string,tests:int,passed:int,failed:int,skipped:int,duration:float,
-     *   xfailed:int,xpassed:int,status:string
+     *   xfailed:int,xpassed:int,status:string,results:list<array{name:string,status:string,duration:float,message:string}>
      * }
      */
     public function summary(): array
@@ -117,7 +137,7 @@ final class TestSuite
         $strictFailure = $failed > 0
             || ($this->failOnSkip && $counts['SKIP'] > 0)
             || ($this->failOnXfail && $counts['XFAIL'] > 0);
-        return [
+        return $this->reportIdentity + [
             'suite' => $this->name,
             'tests' => count($this->results),
             'passed' => $counts['PASS'],
@@ -126,7 +146,10 @@ final class TestSuite
             'duration' => round(array_sum(array_column($this->results, 'duration')), 6),
             'xfailed' => $counts['XFAIL'],
             'xpassed' => $counts['XPASS'],
-            'status' => $strictFailure ? 'failed' : 'passed',
+            'started_at' => $this->startedAt,
+            'completed_at' => $this->completedAt ?? gmdate(DATE_ATOM),
+            'status' => $strictFailure ? 'FAIL' : 'PASS',
+            'results' => $this->results,
         ];
     }
 

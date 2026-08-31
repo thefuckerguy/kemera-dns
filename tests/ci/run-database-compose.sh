@@ -3,12 +3,20 @@
 set -euo pipefail
 
 engine="${1:-}"
-php_command="${TEST_PHP_BINARY:-php}"
-IFS=$'\t' read -r database_name family version image port < <(
-  "${php_command}" tests/release-gate.php "--print-database=${engine}"
+
+case "${engine}" in
+  mariadb|mysql) ;;
+  *)
+    echo "Usage: tests/ci/run-database-compose.sh mariadb|mysql" >&2
+    exit 2
+    ;;
+esac
+
+IFS=$'\t' read -r database_name family version image port test_database test_username test_password root_username root_password < <(
+  bash tests/ci/run-php-command.sh tests/release-gate.php --print-database="${engine}"
 )
 if [[ "${database_name}" != "${engine}" ]]; then
-  echo "Usage: tests/ci/run-database-compose.sh mariadb|mysql" >&2
+  echo "Mandatory database manifest lookup failed for ${engine}." >&2
   exit 2
 fi
 
@@ -17,7 +25,7 @@ if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; t
   exit 1
 fi
 
-compose=(docker compose -f compose.test-databases.yml)
+compose=(docker compose -f compose.test-databases.yml --profile "${engine}")
 cleanup() {
   "${compose[@]}" down --volumes --remove-orphans
 }
@@ -27,25 +35,34 @@ case "${engine}" in
   mariadb)
     export TEST_MARIADB_IMAGE="${image}"
     export TEST_MARIADB_PORT="${port}"
+    export TEST_MARIADB_DATABASE="${test_database}"
+    export TEST_MARIADB_USERNAME="${test_username}"
+    export TEST_MARIADB_PASSWORD="${test_password}"
+    export TEST_MARIADB_ROOT_PASSWORD="${root_password}"
     ;;
   mysql)
     export TEST_MYSQL_IMAGE="${image}"
     export TEST_MYSQL_PORT_PUBLISHED="${port}"
-    ;;
-  *)
-    echo "Unsupported manifest database service: ${engine}" >&2
-    exit 2
+    export TEST_MYSQL_DATABASE="${test_database}"
+    export TEST_MYSQL_USERNAME="${test_username}"
+    export TEST_MYSQL_PASSWORD="${test_password}"
+    export TEST_MYSQL_ROOT_PASSWORD="${root_password}"
     ;;
 esac
 
+env -i PATH="${PATH}" HOME="${HOME}" "${compose[@]}" config --quiet
 "${compose[@]}" up --detach --wait "${engine}"
-export TEST_MYSQL_HOST=127.0.0.1
+if [[ -n "${TEST_PHP_DOCKER_IMAGE:-}" ]]; then
+  export TEST_MYSQL_HOST=host.docker.internal
+else
+  export TEST_MYSQL_HOST=127.0.0.1
+fi
 export TEST_MYSQL_PORT="${port}"
-export TEST_MYSQL_DATABASE=vpn_cabinet_test
-export TEST_MYSQL_USERNAME=vpn_test
-export TEST_MYSQL_PASSWORD=synthetic-db-password
-export TEST_MYSQL_ADMIN_USERNAME=root
-export TEST_MYSQL_ADMIN_PASSWORD=synthetic-root-password
+export TEST_MYSQL_DATABASE="${test_database}"
+export TEST_MYSQL_USERNAME="${test_username}"
+export TEST_MYSQL_PASSWORD="${test_password}"
+export TEST_MYSQL_ADMIN_USERNAME="${root_username}"
+export TEST_MYSQL_ADMIN_PASSWORD="${root_password}"
 export TEST_MYSQL_EXPECTED_FAMILY="${family}"
 export TEST_MYSQL_EXPECTED_VERSION="${version}"
 bash tests/ci/run-mysql.sh

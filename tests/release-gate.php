@@ -5,6 +5,7 @@ declare(strict_types=1);
 require __DIR__ . '/bootstrap.php';
 
 use Vpn\Cabinet\Tests\Framework\MandatorySuiteManifest;
+use Vpn\Cabinet\Tests\Framework\ReleaseReportIdentity;
 
 $target = 'all';
 $reportDirectory = BASE_PATH . '/build/reports';
@@ -44,21 +45,25 @@ if ($printMatrix !== '') {
     exit(0);
 }
 if ($printDatabase !== '') {
-    foreach ($manifest['database_matrix'] as $database) {
-        if ($database['name'] !== $printDatabase) {
-            continue;
-        }
+    try {
+        $database = MandatorySuiteManifest::database($manifest, $printDatabase);
         echo implode("\t", [
             $database['name'],
             $database['family'],
             $database['version'],
             $database['image'],
             (string) $database['port'],
+            $database['database'],
+            $database['username'],
+            $database['password'],
+            $database['root_username'],
+            $database['root_password'],
         ]) . PHP_EOL;
         exit(0);
+    } catch (Throwable $exception) {
+        fwrite(STDERR, $exception->getMessage() . PHP_EOL);
+        exit(2);
     }
-    fwrite(STDERR, 'Unknown manifest database: ' . $printDatabase . PHP_EOL);
-    exit(2);
 }
 if ($listSuites) {
     foreach (MandatorySuiteManifest::suites($manifest) as $suite) {
@@ -126,6 +131,7 @@ $check = static function (string $name, callable $callback) use (&$checks): bool
 };
 
 $gateStarted = microtime(true);
+$gateStartedAt = gmdate(DATE_ATOM);
 $selectedTargets = $target === 'all' ? ['sqlite', 'mysql'] : [$target];
 $selectedSuites = [];
 foreach (MandatorySuiteManifest::suites($manifest) as $suite) {
@@ -147,6 +153,31 @@ $check('php-runtime', static function () use ($manifest): string {
     }
     return 'PHP ' . PHP_VERSION;
 });
+$reportIdentity = null;
+$identityError = null;
+try {
+    $reportIdentity = ReleaseReportIdentity::capture($manifest, $target === 'mysql' ? 'mysql' : 'sqlite');
+} catch (Throwable $exception) {
+    $identityError = $exception;
+}
+$check('release-identity', static function () use (&$reportIdentity, $identityError): string {
+    if ($identityError !== null || !is_array($reportIdentity)) {
+        throw new RuntimeException($identityError?->getMessage() ?? 'Release identity is unavailable.');
+    }
+    if (($reportIdentity['clean_tree'] ?? null) !== true) {
+        throw new RuntimeException(
+            'Release gate requires a clean Git tree: '
+            . implode(', ', array_slice((array) ($reportIdentity['dirty_paths'] ?? []), 0, 20))
+        );
+    }
+    $commitSha = (string) ($reportIdentity['commit_sha'] ?? '');
+    foreach (['tested_commit_sha', 'tag_commit_sha', 'build_commit_sha', 'release_manifest_commit_sha'] as $field) {
+        if (!hash_equals($commitSha, (string) ($reportIdentity[$field] ?? ''))) {
+            throw new RuntimeException('Tested/tagged/built/release-manifest commit mismatch: ' . $field);
+        }
+    }
+    return $commitSha . ' tree=' . (string) $reportIdentity['tree_hash'];
+});
 $check('required-extensions', static function () use ($manifest, $selectedTargets): string {
     $required = [];
     foreach ($selectedTargets as $selectedTarget) {
@@ -161,6 +192,10 @@ $check('required-extensions', static function () use ($manifest, $selectedTarget
         throw new RuntimeException('Missing mandatory PHP extensions/drivers: ' . implode(', ', $missing));
     }
     return implode(', ', $required);
+});
+$check('legacy-fixtures', static function () use ($manifest): string {
+    $fixture = ReleaseReportIdentity::fixtureIdentity($manifest);
+    return 'release=' . $fixture['release_archive_sha256'] . ' server=' . $fixture['server_baseline_sha256'];
 });
 $check('php-lint', static function () use ($runProcess): string {
     if (!function_exists('proc_open')) {
@@ -247,6 +282,46 @@ if (in_array('mysql', $selectedTargets, true)) {
     });
 }
 
+if (!is_array($reportIdentity)) {
+    $release = MandatorySuiteManifest::release($manifest);
+    $commitFallback = str_repeat('0', 40);
+    $reportIdentity = [
+        'commit_sha' => $commitFallback,
+        'tested_commit_sha' => $commitFallback,
+        'tag_commit_sha' => $commitFallback,
+        'build_commit_sha' => $commitFallback,
+        'release_manifest_commit_sha' => $commitFallback,
+        'tree_hash' => str_repeat('0', 40),
+        'clean_tree' => false,
+        'dirty_paths' => [],
+        'app_version' => trim((string) file_get_contents(BASE_PATH . '/VERSION')),
+        'schema_version' => trim((string) file_get_contents(BASE_PATH . '/SCHEMA_VERSION')),
+        'mandatory_manifest_sha256' => hash_file('sha256', MandatorySuiteManifest::PATH),
+        'release_manifest_digest' => null,
+        'php_version' => PHP_VERSION,
+        'php_minor' => PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION,
+        'db_engine' => $target === 'mysql' ? (string) (getenv('TEST_MYSQL_EXPECTED_FAMILY') ?: 'unknown') : 'sqlite',
+        'db_version' => $target === 'mysql' ? (string) (getenv('TEST_MYSQL_EXPECTED_VERSION') ?: 'unknown') : 'unavailable',
+        'fixture_release_sha256' => (string) $release['legacy_archive_sha256'],
+        'fixture_server_baseline_sha256' => (string) $release['legacy_server_baseline_sha256'],
+    ];
+}
+if ($databaseIdentity !== null) {
+    $reportIdentity['db_engine'] = $databaseIdentity['family'];
+    $reportIdentity['db_version'] = $databaseIdentity['version'];
+}
+$databaseName = $target === 'mysql' ? (string) ($reportIdentity['db_engine'] ?? 'unknown') : null;
+$cellId = 'php' . str_replace('.', '', (string) $reportIdentity['php_minor']) . '-'
+    . ($databaseName === null
+        ? 'sqlite'
+        : $databaseName . '-' . (string) (getenv('TEST_MYSQL_EXPECTED_VERSION') ?: $reportIdentity['db_version']));
+$reportIdentity['cell_id'] = $cellId;
+$reportIdentity['target'] = $target;
+$reportIdentity['database'] = $databaseIdentity;
+$reportIdentityJson = json_encode($reportIdentity, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+putenv('TEST_REPORT_IDENTITY_JSON=' . $reportIdentityJson);
+$_ENV['TEST_REPORT_IDENTITY_JSON'] = $reportIdentityJson;
+
 $preflightPassed = !in_array('failed', array_column($checks, 'status'), true);
 $suiteSummaries = [];
 if ($preflightPassed) {
@@ -296,7 +371,8 @@ if ($preflightPassed) {
                 'duration' => round($result['duration'], 6),
                 'xfailed' => 0,
                 'xpassed' => 0,
-                'status' => 'failed',
+                'status' => 'FAIL',
+                'results' => [],
                 'message' => 'Suite process did not produce a valid JSON summary.',
             ];
         }
@@ -309,7 +385,7 @@ if ($preflightPassed) {
             || (int) ($summary['xfailed'] ?? 0) > 0
             || (int) ($summary['xpassed'] ?? 0) > 0
         ) {
-            $summary['status'] = 'failed';
+            $summary['status'] = 'FAIL';
         }
         $suiteSummaries[] = $summary;
     }
@@ -324,7 +400,8 @@ if ($preflightPassed) {
             'duration' => 0.0,
             'xfailed' => 0,
             'xpassed' => 0,
-            'status' => 'not_run',
+            'status' => 'NOT_RUN',
+            'results' => [],
             'message' => 'Mandatory preflight failed.',
             'process_exit_code' => null,
         ];
@@ -337,15 +414,23 @@ $totals = [
     'passed' => array_sum(array_column($suiteSummaries, 'passed')),
     'failed' => array_sum(array_column($suiteSummaries, 'failed')),
     'skipped' => array_sum(array_column($suiteSummaries, 'skipped')),
+    'xfailed' => array_sum(array_column($suiteSummaries, 'xfailed')),
+    'xpassed' => array_sum(array_column($suiteSummaries, 'xpassed')),
     'duration' => round(array_sum(array_column($suiteSummaries, 'duration')), 6),
-    'not_run' => count(array_filter($suiteSummaries, static fn (array $summary): bool => $summary['status'] === 'not_run')),
+    'not_run' => count(array_filter($suiteSummaries, static fn (array $summary): bool => $summary['status'] === 'NOT_RUN')),
 ];
 $gatePassed = $preflightPassed
     && $totals['not_run'] === 0
-    && !in_array('failed', array_column($suiteSummaries, 'status'), true);
-$report = [
+    && $totals['failed'] === 0
+    && $totals['skipped'] === 0
+    && $totals['xfailed'] === 0
+    && $totals['xpassed'] === 0
+    && !in_array('FAIL', array_column($suiteSummaries, 'status'), true);
+$report = array_merge($reportIdentity, [
     'schema' => 1,
-    'generated_at' => gmdate(DATE_ATOM),
+    'release' => (string) (getenv('RELEASE_NAME') ?: 'v' . $reportIdentity['app_version']),
+    'started_at' => $gateStartedAt,
+    'completed_at' => gmdate(DATE_ATOM),
     'target' => $target,
     'php' => PHP_VERSION,
     'supported_php' => MandatorySuiteManifest::supportedPhp($manifest),
@@ -358,8 +443,8 @@ $report = [
     'suites' => $suiteSummaries,
     'totals' => $totals,
     'duration' => round(microtime(true) - $gateStarted, 6),
-    'status' => $gatePassed ? 'passed' : 'failed',
-];
+    'status' => $gatePassed ? 'PASS' : 'FAIL',
+]);
 
 if (!is_dir($reportDirectory) && !mkdir($reportDirectory, 0770, true) && !is_dir($reportDirectory)) {
     throw new RuntimeException('Cannot create release report directory: ' . $reportDirectory);
@@ -375,7 +460,8 @@ $lines = [
     'VPN Cabinet mandatory release gate',
     'Target: ' . $target,
     'PHP: ' . PHP_VERSION,
-    'Manifest: tests/mandatory-suites.json sha256=' . $report['manifest']['sha256'],
+    'Commit: ' . $report['commit_sha'] . ' tree=' . $report['tree_hash'],
+    'Manifest: tests/mandatory-suites.json sha256=' . $report['mandatory_manifest_sha256'],
     '',
     'Preflight:',
 ];

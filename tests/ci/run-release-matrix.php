@@ -4,14 +4,16 @@ declare(strict_types=1);
 
 require dirname(__DIR__) . '/bootstrap.php';
 
+use Vpn\Cabinet\Release\GitTreeIdentity;
+use Vpn\Cabinet\Release\ReleaseIdentity;
 use Vpn\Cabinet\Tests\Framework\MandatorySuiteManifest;
 
 $manifest = MandatorySuiteManifest::load();
-$root = BASE_PATH;
-$reportDirectory = $root . '/build/reports';
+$reportDirectory = BASE_PATH . '/build/reports';
 $gateStarted = microtime(true);
+$gateStartedAt = gmdate(DATE_ATOM);
+$matrixReportRoot = 'build/reports/matrix-run-' . gmdate('YmdHis') . '-' . bin2hex(random_bytes(3));
 
-/** @return ?string */
 $findExecutable = static function (string $candidate): ?string {
     if (str_contains($candidate, '/')) {
         $canonical = realpath($candidate);
@@ -43,28 +45,35 @@ $baseEnvironment = getenv();
 if (!is_array($baseEnvironment)) {
     $baseEnvironment = [];
 }
+$baseEnvironment = array_filter($baseEnvironment, 'is_string');
 $binaries = [];
-$binaryErrors = [];
+$configurationErrors = [];
 foreach (MandatorySuiteManifest::supportedPhp($manifest) as $version) {
     $variable = 'TEST_PHP_' . str_replace('.', '', $version) . '_BINARY';
     $configured = trim((string) (getenv($variable) ?: ''));
-    $candidates = $configured !== ''
-        ? [$configured]
-        : ['php' . $version, 'php' . str_replace('.', '', $version), 'php'];
+    $compactVersion = str_replace('.', '', $version);
+    $candidates = $configured !== '' ? [$configured] : [
+        'php' . $version,
+        'php' . $compactVersion,
+        '/opt/homebrew/opt/php@' . $version . '/bin/php',
+        '/usr/local/opt/php@' . $version . '/bin/php',
+        '/private/tmp/php-vpn-' . $compactVersion . '/php',
+        '/private/tmp/php-vpn-' . $compactVersion . '/bin/php',
+        'php',
+    ];
     $binary = null;
     foreach ($candidates as $candidate) {
-        $binary = $findExecutable($candidate);
-        if ($binary === null) {
+        $candidateBinary = $findExecutable($candidate);
+        if ($candidateBinary === null) {
             continue;
         }
         $probe = proc_open(
-            [$binary, '-r', 'echo PHP_MAJOR_VERSION, ".", PHP_MINOR_VERSION;'],
+            [$candidateBinary, '-r', 'echo PHP_MAJOR_VERSION, ".", PHP_MINOR_VERSION;'],
             [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
             $pipes,
-            $root,
+            BASE_PATH,
         );
         if (!is_resource($probe)) {
-            $binary = null;
             continue;
         }
         fclose($pipes[0]);
@@ -74,71 +83,115 @@ foreach (MandatorySuiteManifest::supportedPhp($manifest) as $version) {
         fclose($pipes[2]);
         $exitCode = proc_close($probe);
         if ($exitCode === 0 && $actual === $version) {
+            $binary = $candidateBinary;
             break;
         }
-        $binaryErrors[] = $variable . ' resolved to PHP ' . ($actual !== '' ? $actual : 'unknown')
-            . ($error !== '' ? ': ' . $error : '');
-        $binary = null;
+        if ($configured !== '') {
+            $configurationErrors[] = $variable . ' resolved to PHP ' . ($actual !== '' ? $actual : 'unknown')
+                . ($error !== '' ? ': ' . $error : '');
+        }
     }
     if ($binary === null) {
-        $binaryErrors[] = 'Set ' . $variable . ' to a PHP ' . $version . ' CLI binary.';
+        $configurationErrors[] = 'PHP ' . $version . ' CLI binary is mandatory and was not discovered.';
     } else {
         $binaries[$version] = $binary;
     }
 }
 
 $cells = [];
-if ($binaryErrors === []) {
-    foreach ($binaries as $version => $binary) {
-        $sqliteStarted = microtime(true);
-        $sqliteEnvironment = array_replace($baseEnvironment, [
+foreach ($binaries as $version => $binary) {
+    $phpId = str_replace('.', '', $version);
+    $sqliteStarted = microtime(true);
+    $sqliteEnvironment = array_replace($baseEnvironment, [
+        'TEST_PHP_BINARY' => $binary,
+        'TEST_RELEASE_REPORT_DIR' => $matrixReportRoot . '/php' . $phpId . '-sqlite',
+    ]);
+    $sqliteExit = $run(['bash', 'tests/ci/run-sqlite.sh'], $sqliteEnvironment);
+    $cells[] = [
+        'cell_id' => 'php' . $phpId . '-sqlite',
+        'php' => $version,
+        'target' => 'sqlite',
+        'database' => null,
+        'exit_code' => $sqliteExit,
+        'duration' => round(microtime(true) - $sqliteStarted, 6),
+        'status' => $sqliteExit === 0 ? 'PASS' : 'FAIL',
+    ];
+    foreach ($manifest['database_matrix'] as $database) {
+        $databaseStarted = microtime(true);
+        $databaseEnvironment = array_replace($baseEnvironment, [
             'TEST_PHP_BINARY' => $binary,
-            'TEST_RELEASE_REPORT_DIR' => 'build/reports/matrix/php' . str_replace('.', '', $version) . '-sqlite',
+            'TEST_RELEASE_REPORT_DIR' => $matrixReportRoot . '/php' . $phpId . '-' . $database['name'],
         ]);
-        $sqliteExit = $run(['bash', 'tests/ci/run-sqlite.sh'], $sqliteEnvironment);
+        $databaseExit = $run(
+            ['bash', 'tests/ci/run-database-compose.sh', $database['name']],
+            $databaseEnvironment,
+        );
         $cells[] = [
+            'cell_id' => 'php' . $phpId . '-' . $database['name'] . '-' . $database['version'],
             'php' => $version,
-            'target' => 'sqlite',
-            'database' => null,
-            'exit_code' => $sqliteExit,
-            'duration' => round(microtime(true) - $sqliteStarted, 6),
-            'status' => $sqliteExit === 0 ? 'passed' : 'failed',
+            'target' => 'mysql',
+            'database' => $database['name'],
+            'exit_code' => $databaseExit,
+            'duration' => round(microtime(true) - $databaseStarted, 6),
+            'status' => $databaseExit === 0 ? 'PASS' : 'FAIL',
         ];
-        foreach ($manifest['database_matrix'] as $database) {
-            $databaseStarted = microtime(true);
-            $databaseEnvironment = array_replace($baseEnvironment, [
-                'TEST_PHP_BINARY' => $binary,
-                'TEST_RELEASE_REPORT_DIR' => 'build/reports/matrix/php' . str_replace('.', '', $version) . '-' . $database['name'],
-            ]);
-            $databaseExit = $run(
-                ['bash', 'tests/ci/run-database-compose.sh', $database['name']],
-                $databaseEnvironment,
-            );
-            $cells[] = [
-                'php' => $version,
-                'target' => 'mysql',
-                'database' => $database['name'],
-                'exit_code' => $databaseExit,
-                'duration' => round(microtime(true) - $databaseStarted, 6),
-                'status' => $databaseExit === 0 ? 'passed' : 'failed',
-            ];
-        }
     }
 }
 
-$passed = $binaryErrors === [] && !in_array('failed', array_column($cells, 'status'), true);
+$collectorExit = 127;
+if ($binaries !== []) {
+    $collectorBinary = (string) reset($binaries);
+    $collectorExit = $run([
+        $collectorBinary,
+        'tests/ci/collect-release-gate.php',
+        '--reports-dir=' . $matrixReportRoot,
+        '--output=build/release-gate.json',
+        '--release=v' . trim((string) file_get_contents(BASE_PATH . '/VERSION')),
+    ], $baseEnvironment);
+}
+
+$gitIdentity = null;
+try {
+    $gitIdentity = GitTreeIdentity::capture(BASE_PATH);
+} catch (Throwable $exception) {
+    $configurationErrors[] = 'Git release identity unavailable: ' . $exception->getMessage();
+}
+$releaseIdentity = new ReleaseIdentity(BASE_PATH);
+$commitSha = (string) ($gitIdentity['commit_sha'] ?? str_repeat('0', 40));
+$passed = $configurationErrors === []
+    && count($cells) === count(MandatorySuiteManifest::expectedCells($manifest))
+    && !in_array('FAIL', array_column($cells, 'status'), true)
+    && $collectorExit === 0;
 $summary = [
     'schema' => 1,
-    'generated_at' => gmdate(DATE_ATOM),
+    'release' => 'v' . $releaseIdentity->appVersion(),
+    'commit_sha' => $commitSha,
+    'tested_commit_sha' => $commitSha,
+    'tag_commit_sha' => $commitSha,
+    'build_commit_sha' => $commitSha,
+    'release_manifest_commit_sha' => $commitSha,
+    'tree_hash' => (string) ($gitIdentity['tree_hash'] ?? str_repeat('0', 40)),
+    'clean_tree' => (bool) ($gitIdentity['clean_tree'] ?? false),
+    'app_version' => $releaseIdentity->appVersion(),
+    'schema_version' => $releaseIdentity->schemaVersion(),
+    'mandatory_manifest_sha256' => hash_file('sha256', MandatorySuiteManifest::PATH),
+    'release_manifest_digest' => null,
+    'php_version' => PHP_VERSION,
+    'db_engine' => 'matrix',
+    'db_version' => 'matrix',
+    'fixture_release_sha256' => (string) MandatorySuiteManifest::release($manifest)['legacy_archive_sha256'],
+    'started_at' => $gateStartedAt,
+    'completed_at' => gmdate(DATE_ATOM),
     'manifest' => [
         'path' => 'tests/mandatory-suites.json',
         'sha256' => hash_file('sha256', MandatorySuiteManifest::PATH),
     ],
     'php_binaries' => $binaries,
-    'configuration_errors' => $binaryErrors,
+    'configuration_errors' => $configurationErrors,
     'cells' => $cells,
+    'collector_exit_code' => $collectorExit,
     'duration' => round(microtime(true) - $gateStarted, 6),
-    'status' => $passed ? 'passed' : 'failed',
+    'status' => $passed ? 'PASS' : 'FAIL',
 ];
 if (!is_dir($reportDirectory) && !mkdir($reportDirectory, 0770, true) && !is_dir($reportDirectory)) {
     throw new RuntimeException('Cannot create matrix report directory.');
@@ -150,22 +203,24 @@ file_put_contents(
 );
 $lines = [
     'VPN Cabinet full local release matrix',
-    'Manifest: tests/mandatory-suites.json sha256=' . $summary['manifest']['sha256'],
+    'Manifest: tests/mandatory-suites.json sha256=' . $summary['mandatory_manifest_sha256'],
 ];
-foreach ($binaryErrors as $error) {
-    $lines[] = '[FAILED] configuration - ' . $error;
+foreach ($configurationErrors as $error) {
+    $lines[] = '[FAIL] configuration - ' . $error;
 }
 foreach ($cells as $cell) {
     $lines[] = sprintf(
         '[%s] PHP %s / %s%s (%.3fs)',
-        strtoupper($cell['status']),
+        $cell['status'],
         $cell['php'],
         $cell['target'],
         $cell['database'] !== null ? ' / ' . $cell['database'] : '',
         $cell['duration'],
     );
 }
-$lines[] = 'RESULT: ' . strtoupper($summary['status']);
+$lines[] = 'Canonical evidence: build/release-gate.json collector_exit=' . $collectorExit;
+$lines[] = 'RESULT: ' . $summary['status'];
+$lines[] = $passed ? 'RELEASE_GATE_PASS' : 'RELEASE_GATE_FAIL';
 $human = implode(PHP_EOL, $lines) . PHP_EOL;
 file_put_contents($reportDirectory . '/release-matrix.txt', $human, LOCK_EX);
 echo PHP_EOL . $human;

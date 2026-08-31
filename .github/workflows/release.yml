@@ -1,23 +1,26 @@
-name: Build tagged VPN Cabinet release
+name: Build, sign and publish tagged VPN Cabinet release
 
 on:
   push:
     tags:
       - 'v*'
-  workflow_dispatch:
-    inputs:
-      min_app_version:
-        description: Oldest application version accepted by this update
-        required: true
-        default: '0.3.42'
 
 permissions:
   contents: read
 
 jobs:
-  tagged-release:
+  release-gate:
+    uses: ./.github/workflows/ci.yml
+    with:
+      release: ${{ github.ref_name }}
+      expected_commit_sha: ${{ github.sha }}
+      tag_commit_sha: ${{ github.sha }}
+      build_commit_sha: ${{ github.sha }}
+
+  build:
+    name: Authorize immutable release build inputs
+    needs: release-gate
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,26 +28,50 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.3'
-          extensions: curl, fileinfo, json, mbstring, openssl, pdo, pdo_sqlite, sodium, zip
+          extensions: json, openssl, sodium
           coverage: none
-      - name: Verify tag, canonical versions and clean source
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-gate-evidence
+          path: build
+      - name: Verify tag, canonical versions and schema ceiling
         shell: bash
         run: |
           set -euo pipefail
           app_version="$(tr -d '\r\n' < VERSION)"
           schema_version="$(tr -d '\r\n' < SCHEMA_VERSION)"
-          if [[ "${GITHUB_REF_TYPE:-}" == tag && "${GITHUB_REF_NAME}" != "v${app_version}" ]]; then
-            echo "Tag ${GITHUB_REF_NAME} does not match VERSION ${app_version}" >&2
-            exit 1
-          fi
+          test "$GITHUB_REF_NAME" = "v${app_version}"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-list -n 1 "$GITHUB_REF_NAME")" = "$GITHUB_SHA"
           latest_schema="$(find database/migrations -maxdepth 1 -type f -name '*.sql' -printf '%f\n' | sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+)_.*/\1/' | sort -V | tail -1)"
-          if [[ "$latest_schema" != "$schema_version" ]]; then
-            echo "SCHEMA_VERSION ${schema_version} does not match latest migration ${latest_schema}" >&2
-            exit 1
-          fi
-          test -z "$(git status --porcelain=v1 --untracked-files=all)"
-      - name: Run mandatory SQLite release gate
-        run: php tests/release-gate.php --target=sqlite
+          test "$latest_schema" = "$schema_version"
+      - name: Materialize release build authorization
+        run: php bin/prepare-release-build.php build/release-gate.json build/release-build.json "$GITHUB_REF_NAME"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-build-inputs
+          path: |
+            build/release-gate.json
+            build/release-build.json
+          if-no-files-found: error
+
+  sign:
+    name: Build and sign authorized production artifact
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: json, openssl, sodium, zip
+          coverage: none
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-build-inputs
+          path: build
       - name: Materialize offline signing key
         shell: bash
         env:
@@ -54,26 +81,55 @@ jobs:
           test -n "$RELEASE_SIGNING_KEY"
           umask 077
           printf '%s' "$RELEASE_SIGNING_KEY" > "$RUNNER_TEMP/vpn-cabinet-release.key"
-      - name: Build signed canonical release
+      - name: Build signed canonical release from tested SHA
         shell: bash
         env:
+          RELEASE_GATE_EVIDENCE: ${{ github.workspace }}/build/release-gate.json
           UPDATE_SIGNING_KEY_ID: ${{ vars.VPN_CABINET_RELEASE_KEY_ID }}
-          MIN_APP_VERSION: ${{ inputs.min_app_version || '0.3.42' }}
         run: |
           set -euo pipefail
           app_version="$(tr -d '\r\n' < VERSION)"
+          min_app_version="$(php -r '$m=json_decode(file_get_contents("tests/mandatory-suites.json"),true,64,JSON_THROW_ON_ERROR); echo $m["release"]["legacy_version"];')"
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
           php bin/make-update.php \
             . \
             "$RUNNER_TEMP/vpn-cabinet-update-${app_version}.zip" \
-            "$MIN_APP_VERSION" \
+            "$min_app_version" \
             "$UPDATE_SIGNING_KEY_ID" \
             "$RUNNER_TEMP/vpn-cabinet-release.key"
-          sha256sum "$RUNNER_TEMP/vpn-cabinet-update-${app_version}.zip" > "$RUNNER_TEMP/vpn-cabinet-update-${app_version}.zip.sha256"
+          php bin/verify-release-artifact.php \
+            build/release-gate.json \
+            build/release-build.json \
+            "$RUNNER_TEMP/vpn-cabinet-update-${app_version}.zip" \
+            build/release-manifest.json
+          mkdir -p build/publish
+          cp "$RUNNER_TEMP/vpn-cabinet-update-${app_version}.zip" build/publish/
+          (cd build/publish && sha256sum "vpn-cabinet-update-${app_version}.zip" > "vpn-cabinet-update-${app_version}.zip.sha256")
+          cp build/release-gate.json build/release-build.json build/release-manifest.json build/publish/
       - uses: actions/upload-artifact@v4
         with:
-          name: vpn-cabinet-${{ github.ref_name }}
-          path: |
-            ${{ runner.temp }}/vpn-cabinet-update-*.zip
-            ${{ runner.temp }}/vpn-cabinet-update-*.zip.sha256
+          name: signed-release
+          path: build/publish/*
           if-no-files-found: error
           retention-days: 30
+
+  publish:
+    name: Publish signed release
+    needs: sign
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-release
+          path: release
+      - uses: softprops/action-gh-release@v2
+        with:
+          fail_on_unmatched_files: true
+          files: |
+            release/vpn-cabinet-update-*.zip
+            release/vpn-cabinet-update-*.zip.sha256
+            release/release-gate.json
+            release/release-build.json
+            release/release-manifest.json

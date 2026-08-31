@@ -13,6 +13,7 @@ use Vpn\Cabinet\Import\LegacyImportService;
 use Vpn\Cabinet\Release\ReleaseIdentity;
 use Vpn\Cabinet\Tests\Framework\TestContext;
 use Vpn\Cabinet\Tests\Framework\TestSuite;
+use Vpn\Cabinet\Tests\Support\LegacyReleaseFixture;
 use Vpn\Cabinet\Tests\Support\Process;
 use Vpn\Cabinet\Tests\Support\SignedUpdateFixture;
 use Vpn\Cabinet\Tests\Support\TestDatabase;
@@ -456,7 +457,10 @@ return static function (TestSuite $suite): void {
         file_put_contents($key, base64_encode(random_bytes(SODIUM_CRYPTO_SIGN_SEEDBYTES)), LOCK_EX);
         chmod($key, 0600);
         $output = $outputDirectory . '/update.zip';
-        $result = Process::run([PHP_BINARY, BASE_PATH . '/bin/make-update.php', $source, $output, '0.3.42', 'test-key', $key]);
+        $result = Process::run(
+            [PHP_BINARY, BASE_PATH . '/bin/make-update.php', $source, $output, '0.3.42', 'test-key', $key],
+            ['VPN_CABINET_RELEASE_TEST_MODE' => '1'],
+        );
         $test->assertTrue($result['exit_code'] !== 0, 'Update builder accepted a source symlink');
         $test->assertFalse(is_file($output), 'Rejected symlink build left a release archive');
         $test->assertTrue(!str_contains($result['stdout'] . $result['stderr'], 'outside-secret-marker'), 'Builder leaked outside file contents');
@@ -479,7 +483,10 @@ return static function (TestSuite $suite): void {
         file_put_contents($key, base64_encode($seed), LOCK_EX);
         chmod($key, 0600);
         $output = $outputDirectory . '/update.zip';
-        $result = Process::run([PHP_BINARY, BASE_PATH . '/bin/make-update.php', $source, $output, '0.3.42', 'builder-test-key', $key]);
+        $result = Process::run(
+            [PHP_BINARY, BASE_PATH . '/bin/make-update.php', $source, $output, '0.3.42', 'builder-test-key', $key],
+            ['VPN_CABINET_RELEASE_TEST_MODE' => '1'],
+        );
         $test->assertSame(0, $result['exit_code'], 'Builder failed: ' . trim($result['stderr']));
         $test->assertTrue(is_file($output));
 
@@ -536,15 +543,25 @@ return static function (TestSuite $suite): void {
                 '0.3.42',
                 'rb02-builder-key',
                 $key,
-            ]);
+            ], ['VPN_CABINET_RELEASE_TEST_MODE' => '1']);
             $test->assertTrue($result['exit_code'] !== 0, 'Builder accepted inconsistent schema/migration case ' . $index);
             $test->assertContains($case['message'], $result['stderr']);
             $test->assertFalse(is_file($output), 'Rejected builder case published an artifact');
         }
     });
 
-    $suite->test('RB-02 canonical 0.3.42 to 0.4.0 package path builds signs installs migrates and smokes', static function (TestContext $test) use ($configure): void {
+    $suite->test('UPGRADE-REAL-0.3.42-SQLITE signed production path preserves data and reaches exact latest schema', static function (TestContext $test) use ($configure): void {
         $test->requireExtension('sodium');
+        $fixtureProvenance = LegacyReleaseFixture::verifyFixtures();
+        $test->assertSame(4, count($fixtureProvenance));
+        $sourceArchive = trim((string) getenv('TEST_LEGACY_RELEASE_ARCHIVE'));
+        if ($sourceArchive !== '') {
+            $test->assertSame(
+                $fixtureProvenance,
+                LegacyReleaseFixture::verifyArchive($sourceArchive),
+                'Immutable legacy fixtures differ from the original release archive',
+            );
+        }
         $directory = $test->tempDir('rb02-official-package');
         $outputDirectory = $directory . '/release';
         mkdir($outputDirectory, 0700, true);
@@ -563,7 +580,7 @@ return static function (TestSuite $suite): void {
                 'rb02-test-release-key',
                 $key,
             ],
-            ['SOURCE_DATE_EPOCH' => '1787932800'],
+            ['SOURCE_DATE_EPOCH' => '1787932800', 'VPN_CABINET_RELEASE_TEST_MODE' => '1'],
             120,
         );
         $test->assertSame(0, $result['exit_code'], 'Canonical builder failed: ' . trim($result['stderr']));
@@ -598,33 +615,52 @@ return static function (TestSuite $suite): void {
             }
         }
         $expectedTail = array_map(static fn (int $patch): string => '0.3.' . $patch, range(43, 62));
-        $test->assertSame($expectedTail, $tail, 'Canonical migration tail from 0.3.42 is not contiguous/unambiguous');
+        $test->assertSame($expectedTail, $tail, 'Release migration tail from 0.3.42 is not contiguous/unambiguous');
 
         $root = $test->tempDir('rb02-upgrade-root');
         mkdir($root . '/database', 0700, true);
         mkdir($root . '/storage', 0700, true);
         file_put_contents($root . '/VERSION', "0.3.42\n", LOCK_EX);
         file_put_contents($root . '/SCHEMA_VERSION', "0.3.42\n", LOCK_EX);
-        copy(BASE_PATH . '/tests/Fixtures/0.3.42/schema.sql', $root . '/database/schema.sql');
-        copy(BASE_PATH . '/tests/Fixtures/0.3.42/schema.sqlite.sql', $root . '/database/schema.sqlite.sql');
+        copy(BASE_PATH . '/tests/Fixtures/releases/0.3.42/schema.sql', $root . '/database/schema.sql');
+        copy(BASE_PATH . '/tests/Fixtures/releases/0.3.42/schema.sqlite.sql', $root . '/database/schema.sqlite.sql');
 
         $pdo = TestDatabase::sqliteFromSchema(
             $test,
-            BASE_PATH . '/tests/Fixtures/0.3.42/schema.sqlite.sql',
-            BASE_PATH . '/tests/Fixtures/0.3.42/seed.sqlite.sql',
+            BASE_PATH . '/tests/Fixtures/releases/0.3.42/schema.sqlite.sql',
+            BASE_PATH . '/tests/Fixtures/releases/0.3.42/seed.sqlite.sql',
         );
         $pdo->exec("INSERT INTO admins (username,password_hash,display_name,role,is_active) VALUES ('owner','fixture','Owner','owner',1)");
+        $pdo->exec("INSERT INTO users (telegram_id,username,first_name) VALUES (903420001,'upgrade_real','Upgrade Real')");
+        $pdo->exec("INSERT INTO orders (public_id,user_id,plan_id,provider,amount,currency,status,idempotency_key,paid_at) VALUES ('upgrade-real-order',1,1,'yookassa',299,'RUB','paid','upgrade-real-idempotency','2026-08-31 10:00:00')");
+        $pdo->exec("INSERT INTO subscriptions (user_id,plan_id,source_order_id,status,subscription_token,device_limit,traffic_gb,starts_at,expires_at) VALUES (1,1,1,'active','upgrade-real-token',1,0,'2026-08-31 10:00:00','2026-09-30 10:00:00')");
         $configure(['keyring' => $keyring]);
         $updateId = (new UpdateService($root))->installPackage(1, $output, basename($output));
 
         $test->assertSame('0.4.0', trim((string) file_get_contents($root . '/VERSION')));
         $test->assertSame('0.3.62', trim((string) file_get_contents($root . '/SCHEMA_VERSION')));
-        $row = $pdo->query('SELECT version,status,phase FROM app_updates WHERE id=' . $updateId)->fetch(PDO::FETCH_ASSOC);
+        $row = $pdo->query('SELECT version,status,phase,recovery_state FROM app_updates WHERE id=' . $updateId)->fetch(PDO::FETCH_ASSOC);
         $test->assertSame('0.4.0', (string) $row['version']);
         $test->assertSame('installed', (string) $row['status']);
         $test->assertSame('installed', (string) $row['phase']);
+        $test->assertSame('none', (string) $row['recovery_state']);
+        $test->assertFalse((new MaintenanceMode($root))->isEnabled(), 'Successful real-release upgrade left maintenance enabled');
         $test->assertSame(0, (int) $pdo->query('SELECT COUNT(*) FROM update_install_claims')->fetchColumn());
         $test->assertSame([], $pdo->query('PRAGMA foreign_key_check')->fetchAll(PDO::FETCH_ASSOC));
+        $test->assertSame('ok', (string) $pdo->query('PRAGMA integrity_check')->fetchColumn());
+        $test->assertSame(92, (int) $pdo->query(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )->fetchColumn());
+        $businessRow = $pdo->query(
+            "SELECT u.telegram_id,o.public_id,o.amount,o.currency,s.subscription_token,s.status
+             FROM users u JOIN orders o ON o.user_id=u.id JOIN subscriptions s ON s.source_order_id=o.id
+             WHERE u.telegram_id=903420001"
+        )->fetch(PDO::FETCH_ASSOC);
+        $test->assertSame('upgrade-real-order', (string) $businessRow['public_id']);
+        $test->assertSame('299', (string) $businessRow['amount']);
+        $test->assertSame('RUB', (string) $businessRow['currency']);
+        $test->assertSame('upgrade-real-token', (string) $businessRow['subscription_token']);
+        $test->assertSame('active', (string) $businessRow['status']);
 
         $fresh = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
         $fresh->exec('PRAGMA foreign_keys=ON');
@@ -632,7 +668,7 @@ return static function (TestSuite $suite): void {
         $test->assertSame(
             [],
             SchemaComparator::differences(SchemaComparator::capture($pdo), SchemaComparator::capture($fresh)),
-            'Official updater result differs from canonical 0.3.62 schema',
+            'Real-release updater result differs from canonical 0.3.62 schema',
         );
         $broadcastColumns = array_column($pdo->query('PRAGMA table_info(broadcast_deliveries)')->fetchAll(PDO::FETCH_ASSOC), 'name');
         foreach (['delivery_state', 'attempt_count', 'lease_token', 'lease_until', 'processing_started_at', 'last_error'] as $column) {
@@ -642,6 +678,99 @@ return static function (TestSuite $suite): void {
             1,
             (int) $pdo->query("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_broadcast_delivery_claim'")->fetchColumn(),
         );
+    });
+
+    $suite->test('UPGRADE-REAL-0.3.42-RECOVERY faults never claim rollback after the DB phase starts', static function (TestContext $test) use ($configure): void {
+        $test->requireExtension('sodium');
+        LegacyReleaseFixture::verifyFixtures();
+        $directory = $test->tempDir('upgrade-real-recovery');
+        $seed = random_bytes(SODIUM_CRYPTO_SIGN_SEEDBYTES);
+        $key = $directory . '/signing.key';
+        file_put_contents($key, base64_encode($seed), LOCK_EX);
+        chmod($key, 0600);
+        $package = $directory . '/vpn-cabinet-update-0.4.0.zip';
+        $build = Process::run(
+            [
+                PHP_BINARY,
+                BASE_PATH . '/bin/make-update.php',
+                BASE_PATH,
+                $package,
+                '0.3.42',
+                'upgrade-real-recovery-key',
+                $key,
+            ],
+            ['SOURCE_DATE_EPOCH' => '1787932800', 'VPN_CABINET_RELEASE_TEST_MODE' => '1'],
+            120,
+        );
+        $test->assertSame(0, $build['exit_code'], 'Recovery package builder failed: ' . trim($build['stderr']));
+        $keyring = $directory . '/keyring.json';
+        $keypair = sodium_crypto_sign_seed_keypair($seed);
+        file_put_contents($keyring, CanonicalJson::encode([
+            'product' => 'vpn-cabinet',
+            'keys' => [[
+                'key_id' => 'upgrade-real-recovery-key',
+                'public_key' => 'base64:' . base64_encode(sodium_crypto_sign_publickey($keypair)),
+                'active_from' => '2026-01-01T00:00:00Z',
+                'retired_at' => null,
+                'revoked_at' => null,
+            ]],
+        ]), LOCK_EX);
+
+        $faultPoints = [
+            'before_migration:0.3.43_rbac_deny_default.sql',
+            'after_migration_applied:0.3.48_economic_actions.sql',
+            'before_migration:0.3.61_schema_parity_repair.sql',
+            'after_schema_index_drop:idx_bot_menu_order',
+            'after_migrations_complete',
+        ];
+        foreach ($faultPoints as $index => $faultPoint) {
+            $root = $test->tempDir('upgrade-real-recovery-root-' . $index);
+            mkdir($root . '/database', 0700, true);
+            mkdir($root . '/storage', 0700, true);
+            file_put_contents($root . '/VERSION', "0.3.42\n", LOCK_EX);
+            file_put_contents($root . '/SCHEMA_VERSION', "0.3.42\n", LOCK_EX);
+            copy(LegacyReleaseFixture::directory() . '/schema.sql', $root . '/database/schema.sql');
+            copy(LegacyReleaseFixture::directory() . '/schema.sqlite.sql', $root . '/database/schema.sqlite.sql');
+            $pdo = TestDatabase::sqliteFromSchema(
+                $test,
+                LegacyReleaseFixture::directory() . '/schema.sqlite.sql',
+                LegacyReleaseFixture::directory() . '/seed.sqlite.sql',
+            );
+            $pdo->exec("INSERT INTO admins (username,password_hash,display_name,role,is_active) VALUES ('owner','fixture','Owner','owner',1)");
+            $pdo->exec("INSERT INTO users (telegram_id,username,first_name) VALUES (903421000,'recovery','Recovery')");
+            $configure(['keyring' => $keyring]);
+            $visited = [];
+            $service = new UpdateService($root, static function (string $point) use ($faultPoint, &$visited): void {
+                $visited[] = $point;
+                if ($point === $faultPoint) {
+                    throw new RuntimeException('fault:' . $point);
+                }
+            });
+            $exception = $test->expectException(
+                RuntimeException::class,
+                static fn () => $service->installPackage(1, $package, basename($package)),
+                'manual recovery',
+            );
+            $test->assertContains('fault:' . $faultPoint, $exception->getMessage());
+            $test->assertTrue(in_array($faultPoint, $visited, true), 'Fault point was not reached: ' . $faultPoint);
+            $row = $pdo->query(
+                'SELECT status,phase,recovery_state,recovery_artifact FROM app_updates ORDER BY id DESC LIMIT 1'
+            )->fetch(PDO::FETCH_ASSOC);
+            $test->assertSame('failed', (string) $row['status']);
+            $test->assertSame('manual_recovery_required', (string) $row['recovery_state']);
+            $test->assertTrue((string) $row['phase'] !== 'rolled_back');
+            $test->assertContains('"phase"', (string) $row['recovery_artifact']);
+            $test->assertSame(1, (int) $pdo->query('SELECT COUNT(*) FROM update_install_claims')->fetchColumn());
+            $test->assertTrue((new MaintenanceMode($root))->isEnabled());
+            $test->assertSame(1, (int) $pdo->query('SELECT COUNT(*) FROM users WHERE telegram_id=903421000')->fetchColumn());
+            if ($faultPoint === 'after_schema_index_drop:idx_bot_menu_order') {
+                $indexSql = (string) $pdo->query(
+                    "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_bot_menu_order'"
+                )->fetchColumn();
+                $test->assertContains('row_number', $indexSql);
+                $test->assertFalse(str_contains($indexSql, '`row_number`'), 'Failed index repair was not rolled back atomically');
+            }
+        }
     });
 
     $suite->test('REG-03 canonical VERSION and SCHEMA_VERSION drive runtime identity without source literals', static function (TestContext $test): void {

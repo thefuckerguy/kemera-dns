@@ -15,9 +15,8 @@ case "${TEST_MYSQL_EXPECTED_FAMILY}" in
 esac
 
 mkdir -p build/junit
-php_command="${TEST_PHP_BINARY:-php}"
 arguments=(tests/release-gate.php --target=mysql)
 if [[ -n "${TEST_RELEASE_REPORT_DIR:-}" ]]; then
   arguments+=("--report-dir=${TEST_RELEASE_REPORT_DIR}")
 fi
-"${php_command}" "${arguments[@]}" | tee "build/junit/db_${TEST_MYSQL_EXPECTED_FAMILY}.log"
+bash tests/ci/run-php-command.sh "${arguments[@]}" | tee "build/junit/db_${TEST_MYSQL_EXPECTED_FAMILY}.log"

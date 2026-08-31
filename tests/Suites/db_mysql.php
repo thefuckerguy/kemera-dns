@@ -7,11 +7,19 @@ use Vpn\Cabinet\Tests\Framework\TestSuite;
 use Vpn\Cabinet\Payment\EconomicActionService;
 use Vpn\Cabinet\Vpn\Subscription\SubscriptionTemplateService;
 use Vpn\Cabinet\Database\SchemaComparator;
+use Vpn\Cabinet\Tests\Support\LegacyServerBaseline;
 use Vpn\Cabinet\Tests\Support\Process;
 use Vpn\Cabinet\Tests\Support\SchemaContract;
 use Vpn\Cabinet\Tests\Support\TestDatabase;
 
 return static function (TestSuite $suite): void {
+    $expectedFamily = strtolower((string) getenv('TEST_MYSQL_EXPECTED_FAMILY'));
+    $upgradeContractName = match ($expectedFamily) {
+        'mysql' => 'UPGRADE-REAL-0.3.42-MYSQL',
+        'mariadb' => 'UPGRADE-REAL-0.3.42-MARIADB',
+        default => 'UPGRADE-REAL-0.3.42-UNKNOWN',
+    };
+
     $suite->test('T18-MYSQL immutable template versions and atomic audit use the production schema', static function (TestContext $test): void {
         $pdo = TestDatabase::mysql($test);
         $suffix = bin2hex(random_bytes(6));
@@ -42,8 +50,58 @@ return static function (TestSuite $suite): void {
         $test->assertTrue((int) $tables >= 50, 'MySQL/MariaDB fresh schema is unexpectedly incomplete');
     });
 
+    $suite->test($upgradeContractName, static function (TestContext $test) use ($expectedFamily): void {
+        $baselineManifest = LegacyServerBaseline::verify();
+        $test->assertSame('historical-engine-logical-dump', (string) $baselineManifest['baseline_kind']);
+
+        $upgraded = TestDatabase::mysql($test, LegacyServerBaseline::dumpPath());
+        $actualVersion = (string) $upgraded->query('SELECT VERSION()')->fetchColumn();
+        $actualFamily = str_contains(strtolower($actualVersion), 'mariadb') ? 'mariadb' : 'mysql';
+        $test->assertSame($expectedFamily, $actualFamily, 'Historical upgrade ran on the wrong database family');
+        $test->assertSame(62, (int) $upgraded->query(
+            "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_type='BASE TABLE'"
+        )->fetchColumn(), 'Historical 0.3.42 logical baseline table count drifted');
+
+        $before = $upgraded->query(
+            "SELECT u.telegram_id,o.public_id,o.amount,o.currency,s.subscription_token,s.status
+             FROM users u JOIN orders o ON o.user_id=u.id JOIN subscriptions s ON s.source_order_id=o.id
+             WHERE u.telegram_id=903420002"
+        )->fetch(PDO::FETCH_ASSOC);
+        $test->assertSame('legacy-server-order', (string) $before['public_id']);
+        $test->assertSame('legacy-server-token', (string) $before['subscription_token']);
+
+        TestDatabase::applyMigrations($upgraded, '0.3.43_rbac_deny_default.sql');
+        TestDatabase::applyMigrations($upgraded, '0.3.43_rbac_deny_default.sql');
+
+        $test->assertSame(92, (int) $upgraded->query(
+            "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_type='BASE TABLE'"
+        )->fetchColumn(), 'Historical server database did not reach the exact current table contract');
+        $test->assertSame(0, (int) $upgraded->query(
+            "SELECT COUNT(*) FROM information_schema.tables
+             WHERE table_schema=DATABASE() AND table_type='BASE TABLE' AND engine<>'InnoDB'"
+        )->fetchColumn(), 'Historical server upgrade left non-InnoDB tables');
+
+        $after = $upgraded->query(
+            "SELECT u.telegram_id,o.public_id,o.amount,o.currency,s.subscription_token,s.status
+             FROM users u JOIN orders o ON o.user_id=u.id JOIN subscriptions s ON s.source_order_id=o.id
+             WHERE u.telegram_id=903420002"
+        )->fetch(PDO::FETCH_ASSOC);
+        $test->assertSame('legacy-server-order', (string) $after['public_id']);
+        $test->assertSame('299.00000000', (string) $after['amount']);
+        $test->assertSame('RUB', (string) $after['currency']);
+        $test->assertSame('legacy-server-token', (string) $after['subscription_token']);
+        $test->assertSame('active', (string) $after['status']);
+
+        $fresh = TestDatabase::mysql($test);
+        $test->assertSame(
+            [],
+            SchemaComparator::differences(SchemaComparator::capture($upgraded), SchemaComparator::capture($fresh)),
+            'Historical 0.3.42 server upgrade differs from a fresh current schema',
+        );
+    });
+
     $suite->test('REG-02-MYSQL packaged schema and targeted repair expose the canonical integrity contract', static function (TestContext $test): void {
-        $baseline = (string) file_get_contents(BASE_PATH . '/tests/Fixtures/0.3.42/schema.sql');
+        $baseline = (string) file_get_contents(BASE_PATH . '/tests/Fixtures/releases/0.3.42/schema.sql');
         $latest = (string) file_get_contents(BASE_PATH . '/database/schema.sql');
         $repair = (string) file_get_contents(BASE_PATH . '/src/Database/SchemaParityRepair.php');
         foreach ([

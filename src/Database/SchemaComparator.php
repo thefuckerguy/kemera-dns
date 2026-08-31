@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Vpn\Cabinet\Database;
 
 use PDO;
+use PDOStatement;
 use RuntimeException;
 
 /**
@@ -68,15 +69,17 @@ final class SchemaComparator
     /** @return array<string,array<string,mixed>> */
     private static function captureSqlite(PDO $pdo): array
     {
-        $tables = $pdo->query(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
-        )->fetchAll(PDO::FETCH_COLUMN);
+        $tables = self::queryAll(
+            $pdo,
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+            PDO::FETCH_COLUMN,
+        );
         $contract = [];
         foreach ($tables as $tableValue) {
             $table = self::identifier((string) $tableValue);
             $columns = [];
             $primaryKey = [];
-            foreach ($pdo->query('PRAGMA table_xinfo(' . self::sqliteIdentifier($table) . ')')->fetchAll(PDO::FETCH_ASSOC) as $column) {
+            foreach (self::queryAll($pdo, 'PRAGMA table_xinfo(' . self::sqliteIdentifier($table) . ')') as $column) {
                 $name = (string) $column['name'];
                 $pkPosition = (int) $column['pk'];
                 $declaredType = self::normalizeType((string) $column['type']);
@@ -97,10 +100,10 @@ final class SchemaComparator
 
             $indexes = [];
             $unique = [];
-            foreach ($pdo->query('PRAGMA index_list(' . self::sqliteIdentifier($table) . ')')->fetchAll(PDO::FETCH_ASSOC) as $index) {
+            foreach (self::queryAll($pdo, 'PRAGMA index_list(' . self::sqliteIdentifier($table) . ')') as $index) {
                 $indexName = (string) $index['name'];
                 $indexColumns = [];
-                foreach ($pdo->query('PRAGMA index_xinfo(' . self::sqliteIdentifier($indexName) . ')')->fetchAll(PDO::FETCH_ASSOC) as $indexColumn) {
+                foreach (self::queryAll($pdo, 'PRAGMA index_xinfo(' . self::sqliteIdentifier($indexName) . ')') as $indexColumn) {
                     if ((int) ($indexColumn['key'] ?? 1) !== 1) {
                         continue;
                     }
@@ -133,7 +136,7 @@ final class SchemaComparator
             self::sortDefinitions($unique);
 
             $foreignKeyGroups = [];
-            foreach ($pdo->query('PRAGMA foreign_key_list(' . self::sqliteIdentifier($table) . ')')->fetchAll(PDO::FETCH_ASSOC) as $foreignKey) {
+            foreach (self::queryAll($pdo, 'PRAGMA foreign_key_list(' . self::sqliteIdentifier($table) . ')') as $foreignKey) {
                 $id = (int) $foreignKey['id'];
                 $foreignKeyGroups[$id] ??= [
                     'table' => (string) $foreignKey['table'],
@@ -170,10 +173,11 @@ final class SchemaComparator
     /** @return array<string,array<string,mixed>> */
     private static function captureMysql(PDO $pdo): array
     {
-        $tables = $pdo->query(
+        $tables = self::queryAll(
+            $pdo,
             "SELECT table_name,engine,table_collation FROM information_schema.tables
              WHERE table_schema=DATABASE() AND table_type='BASE TABLE' ORDER BY table_name"
-        )->fetchAll(PDO::FETCH_ASSOC);
+        );
         $contract = [];
         foreach ($tables as $tableRow) {
             $table = self::identifier((string) $tableRow['table_name']);
@@ -184,7 +188,7 @@ final class SchemaComparator
             );
             $statement->execute([$table]);
             $columns = [];
-            foreach ($statement->fetchAll(PDO::FETCH_ASSOC) as $column) {
+            foreach (self::fetchAllAndClose($statement) as $column) {
                 $columns[(string) $column['column_name']] = [
                     'type' => strtolower(self::normalizeType((string) $column['column_type'])),
                     'affinity' => strtolower((string) $column['data_type']),
@@ -203,7 +207,7 @@ final class SchemaComparator
             );
             $statement->execute([$table]);
             $indexGroups = [];
-            foreach ($statement->fetchAll(PDO::FETCH_ASSOC) as $index) {
+            foreach (self::fetchAllAndClose($statement) as $index) {
                 $name = (string) $index['index_name'];
                 $indexGroups[$name] ??= [
                     'unique' => (int) $index['non_unique'] === 0,
@@ -250,13 +254,13 @@ final class SchemaComparator
             );
             $statement->execute([$table]);
             $foreignKeyGroups = [];
-            foreach ($statement->fetchAll(PDO::FETCH_ASSOC) as $foreignKey) {
+            foreach (self::fetchAllAndClose($statement) as $foreignKey) {
                 $name = (string) $foreignKey['constraint_name'];
                 $foreignKeyGroups[$name] ??= [
                     // Constraint names are operational identifiers, not relational semantics.
                     'table' => (string) $foreignKey['referenced_table_name'],
-                    'on_update' => strtoupper((string) $foreignKey['update_rule']),
-                    'on_delete' => strtoupper((string) $foreignKey['delete_rule']),
+                    'on_update' => self::normalizeReferentialAction((string) $foreignKey['update_rule']),
+                    'on_delete' => self::normalizeReferentialAction((string) $foreignKey['delete_rule']),
                     'columns' => [],
                 ];
                 $foreignKeyGroups[$name]['columns'][(int) $foreignKey['ordinal_position']] = [
@@ -293,7 +297,7 @@ final class SchemaComparator
     {
         $statement = $pdo->prepare("SELECT sql FROM sqlite_master WHERE type='index' AND name=?");
         $statement->execute([$index]);
-        $sql = $statement->fetchColumn();
+        $sql = self::fetchColumnAndClose($statement);
         if (!is_string($sql) || preg_match('/\bWHERE\b(.*)\z/is', $sql, $match) !== 1) {
             return null;
         }
@@ -326,6 +330,40 @@ final class SchemaComparator
         return preg_match('/^(?:CURRENT_TIMESTAMP|CURRENT_DATE|CURRENT_TIME|NULL)$/i', $default) === 1
             ? strtoupper($default)
             : $default;
+    }
+
+    private static function normalizeReferentialAction(string $action): string
+    {
+        $action = strtoupper(trim($action));
+        // MySQL and MariaDB implement NO ACTION as the same immediate check as
+        // RESTRICT, while historical and current engines expose different labels.
+        return $action === 'NO ACTION' ? 'RESTRICT' : $action;
+    }
+
+    /** @return array<int,mixed> */
+    private static function queryAll(PDO $pdo, string $sql, int $mode = PDO::FETCH_ASSOC): array
+    {
+        $statement = $pdo->query($sql);
+        return self::fetchAllAndClose($statement, $mode);
+    }
+
+    /** @return array<int,mixed> */
+    private static function fetchAllAndClose(PDOStatement $statement, int $mode = PDO::FETCH_ASSOC): array
+    {
+        try {
+            return $statement->fetchAll($mode);
+        } finally {
+            $statement->closeCursor();
+        }
+    }
+
+    private static function fetchColumnAndClose(PDOStatement $statement): mixed
+    {
+        try {
+            return $statement->fetchColumn();
+        } finally {
+            $statement->closeCursor();
+        }
     }
 
     private static function normalizeSqlFragment(string $sql): string

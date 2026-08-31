@@ -12,10 +12,14 @@ if (!extension_loaded('zip') || !extension_loaded('sodium')) {
 require dirname(__DIR__) . '/src/Update/ArchivePathPolicy.php';
 require dirname(__DIR__) . '/src/Update/CanonicalJson.php';
 require dirname(__DIR__) . '/src/Release/ReleaseIdentity.php';
+require dirname(__DIR__) . '/src/Release/GitTreeIdentity.php';
+require dirname(__DIR__) . '/src/Release/ReleaseGateContract.php';
 require dirname(__DIR__) . '/src/Update/ReleaseManifest.php';
 require dirname(__DIR__) . '/src/Update/ReleaseSignature.php';
 
 use Vpn\Cabinet\Release\ReleaseIdentity;
+use Vpn\Cabinet\Release\GitTreeIdentity;
+use Vpn\Cabinet\Release\ReleaseGateContract;
 use Vpn\Cabinet\Update\ArchivePathPolicy;
 use Vpn\Cabinet\Update\CanonicalJson;
 use Vpn\Cabinet\Update\ReleaseManifest;
@@ -125,40 +129,81 @@ $setZipEntryMetadata = static function (ZipArchive $archive, string $entry, int 
         throw new RuntimeException('Cannot set deterministic ZIP mode: ' . $entry);
     }
 };
-$runGit = static function (array $arguments) use ($sourceDirectory): array {
-    if (!function_exists('proc_open')) {
-        return [127, ''];
-    }
-    $pipes = [];
-    $process = @proc_open(
-        array_merge(['git', '-C', $sourceDirectory], $arguments),
-        [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
-        $pipes,
-    );
-    if (!is_resource($process)) {
-        return [127, ''];
-    }
-    fclose($pipes[0]);
-    $stdout = stream_get_contents($pipes[1]);
-    $stderr = stream_get_contents($pipes[2]);
-    fclose($pipes[1]);
-    fclose($pipes[2]);
-    $exitCode = proc_close($process);
-    return [$exitCode, trim((string) $stdout . ($exitCode === 0 ? '' : (string) $stderr))];
-};
-[$gitExit, $gitHead] = $runGit(['rev-parse', '--verify', 'HEAD']);
+$testBuild = (string) getenv('VPN_CABINET_RELEASE_TEST_MODE') === '1';
+$gitIdentity = null;
+try {
+    $gitIdentity = GitTreeIdentity::capture($sourceDirectory);
+} catch (Throwable) {
+    $gitIdentity = null;
+}
 $commitSha = null;
+$treeHash = null;
 $gitState = 'unavailable';
 $provenance = 'history_unavailable';
-if ($gitExit === 0 && preg_match('/^[a-f0-9]{40,64}$/D', $gitHead) === 1) {
-    $commitSha = $gitHead;
-    [$statusExit, $gitStatus] = $runGit(['status', '--porcelain=v1', '--untracked-files=all', '--', '.']);
-    if ($statusExit !== 0) {
-        fwrite(STDERR, "Не удалось определить clean/dirty state release source\n");
+if ($gitIdentity !== null) {
+    $commitSha = $gitIdentity['commit_sha'];
+    $treeHash = $gitIdentity['tree_hash'];
+    $gitState = $gitIdentity['clean_tree'] ? 'clean' : 'dirty';
+    $provenance = 'git';
+}
+$mandatoryManifestPath = $sourceDirectory . '/tests/mandatory-suites.json';
+$mandatoryManifestSha256 = is_file($mandatoryManifestPath) ? hash_file('sha256', $mandatoryManifestPath) : null;
+$mandatoryManifest = null;
+if (is_file($mandatoryManifestPath)) {
+    try {
+        $decodedMandatoryManifest = json_decode(
+            (string) file_get_contents($mandatoryManifestPath),
+            true,
+            128,
+            JSON_THROW_ON_ERROR,
+        );
+        $mandatoryManifest = is_array($decodedMandatoryManifest) ? $decodedMandatoryManifest : null;
+    } catch (Throwable) {
+        $mandatoryManifest = null;
+    }
+}
+$releaseGatePath = trim((string) (getenv('RELEASE_GATE_EVIDENCE') ?: ''));
+$releaseGateSha256 = null;
+if (!$testBuild) {
+    if ($gitIdentity === null) {
+        fwrite(STDERR, "Production artifact requires a real Git checkout.\n");
         exit(1);
     }
-    $gitState = $gitStatus === '' ? 'clean' : 'dirty';
-    $provenance = 'git';
+    if (!$gitIdentity['clean_tree']) {
+        fwrite(STDERR, "Production artifact requires a clean tagged tree.\n");
+        exit(1);
+    }
+    try {
+        GitTreeIdentity::assertReleaseTag($sourceDirectory, 'v' . $appVersion, $appVersion);
+    } catch (Throwable $exception) {
+        fwrite(STDERR, $exception->getMessage() . "\n");
+        exit(1);
+    }
+    if ($releaseGatePath === '' || !is_file($releaseGatePath) || !is_string($mandatoryManifestSha256) || $mandatoryManifest === null) {
+        fwrite(STDERR, "Production artifact requires canonical release-gate evidence.\n");
+        exit(1);
+    }
+    try {
+        $releaseGate = ReleaseGateContract::loadEvidence($releaseGatePath);
+        ReleaseGateContract::assertBuildAllowed($releaseGate, [
+            'release' => 'v' . $appVersion,
+            'commit_sha' => $commitSha,
+            'tree_hash' => $treeHash,
+            'clean_tree' => true,
+            'app_version' => $appVersion,
+            'schema_version' => $schemaVersion,
+            'mandatory_manifest_sha256' => $mandatoryManifestSha256,
+            'legacy_release_sha256' => (string) ($mandatoryManifest['release']['legacy_archive_sha256'] ?? ''),
+            'expected_cell_ids' => array_column(ReleaseGateContract::expectedCells($mandatoryManifest), 'cell_id'),
+        ]);
+        $releaseGateSha256 = hash_file('sha256', $releaseGatePath);
+        if (!is_string($releaseGateSha256)) {
+            throw new RuntimeException('Cannot hash canonical release-gate evidence.');
+        }
+    } catch (Throwable $exception) {
+        fwrite(STDERR, $exception->getMessage() . "\n");
+        exit(1);
+    }
 }
 
 try {
@@ -291,10 +336,14 @@ try {
         'schema_version' => $schemaVersion,
         'build_timestamp' => $buildTimestamp,
         'commit_sha' => $commitSha,
+        'tree_hash' => $treeHash,
         'git_state' => $gitState,
         'clean_tree' => $gitState === 'clean',
         'provenance' => $provenance,
         'manifest_digest' => $manifestDigest,
+        'mandatory_manifest_sha256' => $mandatoryManifestSha256,
+        'release_gate_sha256' => $releaseGateSha256,
+        'test_build' => $testBuild,
         'signing_key_id' => $keyId,
     ];
     $metadataJson = CanonicalJson::encode($buildMetadata);
@@ -415,8 +464,12 @@ try {
         'schema_version' => $schemaVersion,
         'key_id' => $keyId,
         'issued_at' => $buildTimestamp,
+        'commit_sha' => $commitSha,
+        'tree_hash' => $treeHash,
         'archive_sha256' => $payloadDigest,
         'manifest_digest' => $manifestDigest,
+        'mandatory_manifest_sha256' => $mandatoryManifestSha256,
+        'release_gate_sha256' => $releaseGateSha256,
         'build' => $buildMetadata,
         'manifest' => $manifest,
     ];

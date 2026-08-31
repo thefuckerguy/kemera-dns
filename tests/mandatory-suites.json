@@ -1,5 +1,14 @@
 {
-  "schema": 1,
+  "schema": 2,
+  "release": {
+    "product": "vpn-cabinet",
+    "legacy_version": "0.3.42",
+    "legacy_archive": "tests/Fixtures/releases/0.3.42/vpn-cabinet-aaPanel-v0.3.42.zip",
+    "legacy_archive_sha256": "8bfb0ad5b9f7c9a148662083988c9acd8695767b5e648eb673b03d044f732f0f",
+    "legacy_server_baseline": "tests/Fixtures/server-baselines/0.3.42/mysql-5.7.44-logical.sql",
+    "legacy_server_baseline_sha256": "df33d226c86594db40bcc3bba2b7b6c5122cbf63a16c9716b99334fd69ad8fc8",
+    "canonical_evidence": "build/release-gate.json"
+  },
   "supported_php": [
     "8.2",
     "8.3"
@@ -20,7 +29,8 @@
     "observability",
     "product",
     "subscriptions",
-    "recurring_billing"
+    "recurring_billing",
+    "release_pipeline"
   ],
   "targets": {
     "sqlite": {
@@ -39,11 +49,16 @@
     },
     "mysql": {
       "required_extensions": [
+        "curl",
+        "fileinfo",
         "json",
         "mbstring",
         "openssl",
         "pdo",
-        "pdo_mysql"
+        "pdo_mysql",
+        "pdo_sqlite",
+        "sodium",
+        "zip"
       ],
       "requires_database_service": true
     }
@@ -55,7 +70,12 @@
       "image": "mariadb:11.4.12",
       "family": "mariadb",
       "version": "11.4.12",
-      "port": 3307
+      "port": 3307,
+      "database": "vpn_cabinet_test",
+      "username": "vpn_test",
+      "password": "synthetic-db-password",
+      "root_username": "root",
+      "root_password": "synthetic-root-password"
     },
     {
       "name": "mysql",
@@ -63,7 +83,12 @@
       "image": "mysql:8.4.11",
       "family": "mysql",
       "version": "8.4.11",
-      "port": 3308
+      "port": 3308,
+      "database": "vpn_cabinet_test",
+      "username": "vpn_test",
+      "password": "synthetic-db-password",
+      "root_username": "root",
+      "root_password": "synthetic-root-password"
     }
   ],
   "suites": [
@@ -156,6 +181,26 @@
       "targets": ["mysql"],
       "registration_files": ["db_mysql", "db_mysql_critical"],
       "domains": ["database", "migrations", "payments", "webhook", "provisioning", "revoke", "support", "observability", "product", "subscriptions", "recurring_billing"]
+    },
+    {
+      "name": "release_pipeline",
+      "targets": ["sqlite"],
+      "registration_files": ["release_pipeline"],
+      "domains": ["release_pipeline"]
     }
-  ]
+  ],
+  "required_contracts": {
+    "sqlite_upgrade": {
+      "suite": "zip",
+      "test": "UPGRADE-REAL-0.3.42-SQLITE signed production path preserves data and reaches exact latest schema"
+    },
+    "mysql_upgrade": {
+      "suite": "db_mysql",
+      "test": "UPGRADE-REAL-0.3.42-MYSQL"
+    },
+    "mariadb_upgrade": {
+      "suite": "db_mysql",
+      "test": "UPGRADE-REAL-0.3.42-MARIADB"
+    }
+  }
 }

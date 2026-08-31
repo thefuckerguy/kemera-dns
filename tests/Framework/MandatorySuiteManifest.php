@@ -33,8 +33,31 @@ final class MandatorySuiteManifest
     /** @param array<string,mixed> $manifest */
     public static function validate(array $manifest): void
     {
-        if (($manifest['schema'] ?? null) !== 1) {
+        if (($manifest['schema'] ?? null) !== 2) {
             throw new RuntimeException('Unsupported mandatory suite manifest schema.');
+        }
+        $release = $manifest['release'] ?? null;
+        if (!is_array($release)) {
+            throw new RuntimeException('Mandatory release configuration is missing.');
+        }
+        foreach (['product', 'legacy_version', 'legacy_archive', 'legacy_archive_sha256', 'legacy_server_baseline', 'legacy_server_baseline_sha256', 'canonical_evidence'] as $field) {
+            if (!is_string($release[$field] ?? null) || trim($release[$field]) === '') {
+                throw new RuntimeException('Mandatory release field is missing: ' . $field);
+            }
+        }
+        if (($release['product'] ?? null) !== 'vpn-cabinet') {
+            throw new RuntimeException('Mandatory release product is invalid.');
+        }
+        if (preg_match('/^\d+\.\d+\.\d+$/D', (string) $release['legacy_version']) !== 1) {
+            throw new RuntimeException('Mandatory legacy release version is invalid.');
+        }
+        foreach (['legacy_archive_sha256', 'legacy_server_baseline_sha256'] as $field) {
+            if (preg_match('/^[a-f0-9]{64}$/D', (string) $release[$field]) !== 1) {
+                throw new RuntimeException('Mandatory release SHA-256 is invalid: ' . $field);
+            }
+        }
+        foreach (['legacy_archive', 'legacy_server_baseline', 'canonical_evidence'] as $field) {
+            self::assertRelativePath((string) $release[$field], 'release.' . $field);
         }
         $supportedPhp = self::stringList($manifest['supported_php'] ?? null, 'supported_php');
         if ($supportedPhp === [] || count($supportedPhp) !== count(array_unique($supportedPhp))) {
@@ -165,7 +188,7 @@ final class MandatorySuiteManifest
             if (!is_array($database)) {
                 throw new RuntimeException('Invalid database matrix entry.');
             }
-            foreach (['name', 'label', 'image', 'family', 'version'] as $field) {
+            foreach (['name', 'label', 'image', 'family', 'version', 'database', 'username', 'password', 'root_username', 'root_password'] as $field) {
                 if (!is_string($database[$field] ?? null) || trim($database[$field]) === '') {
                     throw new RuntimeException('Database matrix field is missing: ' . $field);
                 }
@@ -173,11 +196,55 @@ final class MandatorySuiteManifest
             if (!is_int($database['port'] ?? null) || $database['port'] < 1 || $database['port'] > 65535) {
                 throw new RuntimeException('Database matrix port is invalid: ' . (string) ($database['name'] ?? 'unknown'));
             }
+            if (($database['name'] ?? null) !== ($database['family'] ?? null)) {
+                throw new RuntimeException('Database profile name must match its engine family.');
+            }
             $families[] = $database['family'];
         }
         sort($families, SORT_STRING);
         if ($families !== ['mariadb', 'mysql']) {
             throw new RuntimeException('Database release matrix must be exactly MariaDB and MySQL.');
+        }
+        $compose = file_get_contents(BASE_PATH . '/compose.test-databases.yml');
+        if (!is_string($compose)) {
+            throw new RuntimeException('Database compose definition is missing.');
+        }
+        foreach ($databaseMatrix as $database) {
+            $prefix = strtoupper((string) $database['name']);
+            $portVariable = $database['name'] === 'mysql' ? 'TEST_MYSQL_PORT_PUBLISHED' : 'TEST_MARIADB_PORT';
+            foreach ([
+                'profiles: ["' . $database['name'] . '"]',
+                '${TEST_' . $prefix . '_IMAGE:-' . $database['image'] . '}',
+                '${' . $portVariable . ':-' . $database['port'] . '}:3306',
+                '${TEST_' . $prefix . '_DATABASE:-' . $database['database'] . '}',
+                '${TEST_' . $prefix . '_USERNAME:-' . $database['username'] . '}',
+                '${TEST_' . $prefix . '_PASSWORD:-' . $database['password'] . '}',
+                '${TEST_' . $prefix . '_ROOT_PASSWORD:-' . $database['root_password'] . '}',
+            ] as $requiredComposeText) {
+                if (!str_contains($compose, $requiredComposeText)) {
+                    throw new RuntimeException(
+                        'Compose defaults drifted from mandatory manifest for ' . $database['name'] . ': ' . $requiredComposeText
+                    );
+                }
+            }
+        }
+
+        $contracts = $manifest['required_contracts'] ?? null;
+        if (!is_array($contracts) || array_keys($contracts) !== ['sqlite_upgrade', 'mysql_upgrade', 'mariadb_upgrade']) {
+            throw new RuntimeException('Mandatory upgrade contracts must be exactly SQLite, MySQL and MariaDB.');
+        }
+        foreach ($contracts as $name => $contract) {
+            if (!is_array($contract)) {
+                throw new RuntimeException('Mandatory contract definition is invalid: ' . $name);
+            }
+            foreach (['suite', 'test'] as $field) {
+                if (!is_string($contract[$field] ?? null) || trim($contract[$field]) === '') {
+                    throw new RuntimeException('Mandatory contract field is missing: ' . $name . '.' . $field);
+                }
+            }
+            if (!isset($suiteNames[$contract['suite']])) {
+                throw new RuntimeException('Mandatory contract references an unknown suite: ' . $contract['suite']);
+            }
         }
     }
 
@@ -232,6 +299,51 @@ final class MandatorySuiteManifest
         return extension_loaded($extension);
     }
 
+    /** @param array<string,mixed> $manifest @return array<string,mixed> */
+    public static function release(array $manifest): array
+    {
+        $release = $manifest['release'] ?? null;
+        if (!is_array($release)) {
+            throw new RuntimeException('Mandatory release configuration is missing.');
+        }
+        return $release;
+    }
+
+    /** @param array<string,mixed> $manifest @return array<string,mixed> */
+    public static function database(array $manifest, string $name): array
+    {
+        foreach ($manifest['database_matrix'] as $database) {
+            if (is_array($database) && ($database['name'] ?? null) === $name) {
+                return $database;
+            }
+        }
+        throw new RuntimeException('Unknown manifest database: ' . $name);
+    }
+
+    /** @param array<string,mixed> $manifest @return list<array{cell_id:string,php:string,target:string,database:?string}> */
+    public static function expectedCells(array $manifest): array
+    {
+        $cells = [];
+        foreach (self::supportedPhp($manifest) as $php) {
+            $phpId = str_replace('.', '', $php);
+            $cells[] = [
+                'cell_id' => 'php' . $phpId . '-sqlite',
+                'php' => $php,
+                'target' => 'sqlite',
+                'database' => null,
+            ];
+            foreach ($manifest['database_matrix'] as $database) {
+                $cells[] = [
+                    'cell_id' => 'php' . $phpId . '-' . $database['name'] . '-' . $database['version'],
+                    'php' => $php,
+                    'target' => 'mysql',
+                    'database' => $database['name'],
+                ];
+            }
+        }
+        return $cells;
+    }
+
     /** @return list<string> */
     private static function stringList(mixed $value, string $field): array
     {
@@ -246,5 +358,17 @@ final class MandatorySuiteManifest
             $result[] = $item;
         }
         return $result;
+    }
+
+    private static function assertRelativePath(string $path, string $field): void
+    {
+        if (
+            $path === ''
+            || str_starts_with($path, '/')
+            || str_contains($path, '\\')
+            || preg_match('#(?:^|/)\.\.(?:/|$)#D', $path) === 1
+        ) {
+            throw new RuntimeException('Manifest path must be a safe relative path: ' . $field);
+        }
     }
 }

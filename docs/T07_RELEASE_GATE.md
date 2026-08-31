@@ -1,57 +1,75 @@
 # T07 mandatory release gate
 
-Date: 2026-08-28
+## Authoritative contract
 
-## Contract
+`tests/mandatory-suites.json` is the single machine-readable definition of the
+supported PHP versions, mandatory suites/domains, database images and defaults,
+exact legacy fixtures, and named upgrade contracts. `tests/run-suite.php`, the
+per-target runner, local matrix runner, compose launcher, CI and tagged release
+workflow either load this manifest or call the same runner.
 
-`tests/mandatory-suites.json` is the only authoritative definition of:
+Manifest validation fails if a suite registration drifts, a critical domain is
+uncovered, a database profile/default differs from the manifest, an upgrade
+contract is missing, or the PHP/database matrix is incomplete.
 
-- supported PHP versions;
-- SQLite/MySQL release targets and required extensions;
-- pinned MySQL/MariaDB service matrix;
-- mandatory suites, their registration files and covered critical domains.
+## Strict result rules
 
-`tests/run-suite.php`, `tests/release-gate.php`, the local shell wrappers, the
-full local `bin/release-check.php` command and GitHub Actions all load that
-manifest. Manifest validation fails on a missing/extra suite registration file,
-duplicate suite, uncovered critical domain, empty target or incomplete database
-matrix.
+A mandatory cell is successful only when every registered suite has at least
+one test and reports `PASS`. `FAIL`, `SKIP`, `XFAIL`, `XPASS`, `NOT_RUN`, a
+missing/invalid report, missing PHP extension, missing Docker/DB service, wrong
+database family/version, missing exact fixture/archive, or dirty Git tree makes
+the gate fail. No runtime dimension is implicitly not applicable.
 
-The final GitHub `release-gate` job is green only after every PHP 8.2/8.3
-SQLite cell and every PHP × MariaDB/MySQL database cell succeeds.
+Every JSON and JUnit report records the commit SHA, Git tree hash, `VERSION`,
+`SCHEMA_VERSION`, mandatory-manifest SHA-256, PHP version, database
+engine/version, exact 0.3.42 fixture SHA-256, UTC start/completion timestamps,
+and status. A report without commit/tree identity is retained history at most;
+it is not release evidence.
 
-## Strict failures
+## Canonical evidence and build authorization
 
-The gate exits non-zero for:
+`tests/ci/collect-release-gate.php` rejects missing, duplicate, stale, skipped,
+dirty, wrong-tree or wrong-commit cells and writes `build/release-gate.json`.
+The file contains the complete matrix and calculated totals; documentation does
+not duplicate test counts. Only all of the following authorizes a production
+build:
 
-- unsupported PHP or a missing mandatory extension/PDO driver;
-- PHP lint failure;
-- missing, unreachable or wrong-family/version database service;
-- suite `FAIL`, `SKIP`, `XFAIL` or `XPASS`;
-- a suite that reports zero tests or produces no valid JSON summary;
-- SQLite/MySQL fresh/upgrade schema parity failure;
-- any missing matrix cell.
+- `gate_status` is `PASS`;
+- `total_fail` and `total_skip` are zero;
+- every expected PHP 8.2/8.3 × SQLite/MySQL 8.4/MariaDB 11.4 cell is present;
+- the exact SQLite, MySQL and MariaDB 0.3.42 upgrade contracts are `PASS`;
+- tested, tagged, build and signed release-manifest commit SHAs are identical;
+- the tested tree and build tree are clean and identical.
 
-Reports are written as JUnit XML, per-suite JSON, aggregate JSON and a final
-human-readable text report. Aggregate suite rows contain `suite`, `tests`,
-`passed`, `failed`, `skipped` and `duration`.
+Production build authorization additionally resolves `refs/tags/v<APP_VERSION>`
+and requires that tag to point to the tested/build commit. A clean but untagged
+commit can pass the developer gate, but cannot be assembled as a production
+artifact.
 
-## Local proof in this checkout
+`bin/make-update.php` rejects production use without matching canonical gate
+evidence. The tagged workflow is one hard dependency chain:
 
-The SQLite mandatory target passed with `0 failed`, `0 skipped` and no omitted
-suites on both locally available supported runtimes:
+```text
+release-gate -> build -> sign -> publish
+```
 
-| PHP | Suites | Tests | Result |
-| --- | ---: | ---: | --- |
-| 8.2.32 | 14 | 179 | PASS |
-| 8.3.31 | 14 | 179 | PASS |
+No downstream job runs when a mandatory database cell or evidence collection
+fails.
 
-The ZIP/updater/backup suite is included in both runs and passed `38/38` on each
-runtime. The REG-02 SQLite fresh/upgrade schema suite passed `21/21` on each
-runtime.
+## Local reproduction
 
-The current environment has no Docker/MySQL/MariaDB service, so the new live DB
-matrix was not re-executed here. The negative preflight probe returned exit 1
-and `db_mysql: NOT_RUN` when the required DB configuration/service was absent.
-Release approval still requires the final CI `release-gate` job, including all
-four PHP × database cells, to be green.
+Run the same fail-closed matrix locally from a clean checkout:
+
+```bash
+./bin/release-gate
+```
+
+The command discovers local PHP 8.2 and 8.3 CLIs. When no local PHP CLI exists,
+it builds manifest-selected disposable PHP Docker runtimes instead. It launches
+the database profiles from manifest defaults, writes per-cell reports, and
+assembles `build/release-gate.json`. Success is printed exactly as
+`RELEASE_GATE_PASS`. No hidden PHP or database variables are needed. Missing
+Docker, an unavailable image/runtime, or a failed build is a failure, not a
+skip.
+
+Read current counts and matrix results only from `build/release-gate.json`.

@@ -178,6 +178,7 @@ final class UpdateService
                     ) {
                         continue;
                     }
+                    $this->injectFault('before_migration:' . basename((string) $migration));
                     $spec = $this->fileSpecification($package['manifest']['files'][$migration] ?? null, (string) $migration);
                     $sql = file_get_contents($stagePath . '/' . $migration);
                     if (
@@ -195,6 +196,7 @@ final class UpdateService
                     $this->checkpoint($updateId, $claimToken, $phase);
                 }
             }
+            $this->injectFault('after_migrations_complete');
 
             $this->postInstallSmoke($package['manifest']);
             $phase = 'smoke_passed';
@@ -314,6 +316,13 @@ final class UpdateService
             }
             if (!hash_equals(CanonicalJson::encode($manifest['build']), CanonicalJson::encode($release['build'] ?? null))) {
                 throw new RuntimeException('Build metadata в release envelope и manifest не совпадает');
+            }
+            if (($manifest['build']['provenance'] ?? '') === 'git') {
+                foreach (['commit_sha', 'tree_hash', 'mandatory_manifest_sha256', 'release_gate_sha256'] as $identityField) {
+                    if (!hash_equals((string) ($manifest['build'][$identityField] ?? ''), (string) ($release[$identityField] ?? ''))) {
+                        throw new RuntimeException($identityField . ' в release envelope и build metadata не совпадает');
+                    }
+                }
             }
             if (!hash_equals((string) $manifest['build']['build_timestamp'], (string) ($release['issued_at'] ?? ''))) {
                 throw new RuntimeException('Build timestamp и issued_at release envelope не совпадают');
@@ -473,6 +482,21 @@ final class UpdateService
         }
         if (($build['provenance'] ?? '') === 'history_unavailable' && ($commitSha !== null || $build['git_state'] !== 'unavailable')) {
             throw new RuntimeException('History-unavailable provenance требует null commit_sha и unavailable state');
+        }
+        if (($build['provenance'] ?? '') === 'git') {
+            if (preg_match('/^[a-f0-9]{40,64}$/D', (string) ($build['tree_hash'] ?? '')) !== 1) {
+                throw new RuntimeException('Некорректный tree_hash');
+            }
+            if (preg_match('/^[a-f0-9]{64}$/D', (string) ($build['mandatory_manifest_sha256'] ?? '')) !== 1) {
+                throw new RuntimeException('Некорректный mandatory manifest SHA-256');
+            }
+            $testBuild = ($build['test_build'] ?? false) === true;
+            if (!$testBuild && (
+                ($build['clean_tree'] ?? null) !== true
+                || preg_match('/^[a-f0-9]{64}$/D', (string) ($build['release_gate_sha256'] ?? '')) !== 1
+            )) {
+                throw new RuntimeException('Production Git release требует clean tree и release gate digest');
+            }
         }
         if (!isset($manifest['files']['VERSION'], $manifest['files']['SCHEMA_VERSION'], $manifest['files'][ReleaseIdentity::METADATA_FILE])) {
             throw new RuntimeException('Signed update обязан содержать VERSION, SCHEMA_VERSION и release metadata');
@@ -1563,6 +1587,9 @@ final class UpdateService
                 Database::connection(),
                 $this->basePath . '/database/schema.sqlite.sql',
                 $this->basePath . '/database/schema.sql',
+                function (string $point): void {
+                    $this->injectFault($point);
+                },
             );
             return '';
         }

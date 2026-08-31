@@ -1,0 +1,15 @@
+ARG PHP_VERSION=8.3
+FROM php:${PHP_VERSION}-cli
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        git \
+        libcurl4-openssl-dev \
+        libonig-dev \
+        libsqlite3-dev \
+        libzip-dev \
+        unzip \
+    && docker-php-ext-install -j"$(nproc)" curl mbstring pdo_mysql pdo_sqlite zip \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app

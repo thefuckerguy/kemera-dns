@@ -104,6 +104,20 @@ final class ReleaseIdentity
         if (($metadata['provenance'] ?? '') === 'history_unavailable' && ($commitSha !== null || $metadata['git_state'] !== 'unavailable')) {
             throw new RuntimeException('History-unavailable provenance требует null commit_sha и unavailable state');
         }
+        if (($metadata['provenance'] ?? '') === 'git') {
+            foreach (['tree_hash' => '40,64', 'mandatory_manifest_sha256' => '64'] as $field => $length) {
+                if (preg_match('/^[a-f0-9]{' . $length . '}$/D', (string) ($metadata[$field] ?? '')) !== 1) {
+                    throw new RuntimeException('Некорректный ' . $field . ' в release metadata');
+                }
+            }
+            $testBuild = ($metadata['test_build'] ?? false) === true;
+            if (!$testBuild && (
+                ($metadata['clean_tree'] ?? null) !== true
+                || preg_match('/^[a-f0-9]{64}$/D', (string) ($metadata['release_gate_sha256'] ?? '')) !== 1
+            )) {
+                throw new RuntimeException('Production Git release требует clean tree и release gate digest');
+            }
+        }
         return $metadata;
     }
 

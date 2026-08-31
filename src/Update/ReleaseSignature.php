@@ -10,6 +10,7 @@ use RuntimeException;
 final class ReleaseSignature
 {
     public const DOMAIN = 'vpn-cabinet-release-v2';
+    public const TRUST_LEVELS = ['test', 'rc', 'production'];
 
     public static function message(array $release): string
     {
@@ -20,19 +21,41 @@ final class ReleaseSignature
             'domain' => self::DOMAIN,
             'issued_at' => (string) ($release['issued_at'] ?? ''),
             'key_id' => (string) ($release['key_id'] ?? ''),
+            'legacy_source_release_sha256' => (string) ($release['legacy_source_release_sha256'] ?? ''),
             'manifest' => $release['manifest'] ?? null,
             'manifest_digest' => (string) ($release['manifest_digest'] ?? ''),
+            'mandatory_gate_evidence_sha256' => (string) ($release['mandatory_gate_evidence_sha256'] ?? ''),
+            'migration_manifest' => $release['migration_manifest'] ?? null,
+            'payload_sha256' => (string) ($release['payload_sha256'] ?? ''),
             'schema_version' => (string) ($release['schema_version'] ?? ''),
+            'signing_key_fingerprint' => (string) ($release['signing_key_fingerprint'] ?? ''),
+            'source_manifest_digest' => (string) ($release['source_manifest_digest'] ?? ''),
+            'tag' => (string) ($release['tag'] ?? ''),
+            'trust_level' => (string) ($release['trust_level'] ?? ''),
         ]);
     }
 
-    public static function verify(array $release, string $signatureBase64, string $keyringPath, int $clockSkewSeconds = 300): void
+    /** @return array{key_id:string,trust_level:string,fingerprint:string,public_key:string} */
+    public static function verify(
+        array $release,
+        string $signatureBase64,
+        string $keyringPath,
+        int $clockSkewSeconds = 300,
+        string $expectedTrustLevel = 'production',
+    ): array
     {
         if (!function_exists('sodium_crypto_sign_verify_detached')) {
             throw new RuntimeException('Для проверки обновлений требуется PHP ext-sodium');
         }
         $keyring = self::loadKeyring($keyringPath);
         $keyId = (string) ($release['key_id'] ?? '');
+        $releaseTrustLevel = self::trustLevel((string) ($release['trust_level'] ?? ''), 'release');
+        $expectedTrustLevel = self::trustLevel($expectedTrustLevel, 'configured');
+        if (!hash_equals($expectedTrustLevel, $releaseTrustLevel)) {
+            throw new RuntimeException(
+                'Класс доверия подписи ' . $releaseTrustLevel . ' не разрешен в окружении ' . $expectedTrustLevel
+            );
+        }
         $issuedAt = self::date((string) ($release['issued_at'] ?? ''), 'issued_at');
         if ($issuedAt->getTimestamp() > time() + max(0, $clockSkewSeconds)) {
             throw new RuntimeException('Дата подписи обновления находится в будущем');
@@ -48,6 +71,10 @@ final class ReleaseSignature
         if ($selected === null || $keyId === '') {
             throw new RuntimeException('Неизвестный key ID подписи обновления');
         }
+        $keyTrustLevel = self::trustLevel((string) ($selected['trust_level'] ?? ''), 'keyring');
+        if (!hash_equals($releaseTrustLevel, $keyTrustLevel)) {
+            throw new RuntimeException('Класс доверия keyring не совпадает с signed release');
+        }
         if (!empty($selected['revoked_at'])) {
             throw new RuntimeException('Ключ подписи обновления отозван: ' . $keyId);
         }
@@ -62,6 +89,11 @@ final class ReleaseSignature
         }
 
         $publicKey = self::decodeKey((string) ($selected['public_key'] ?? ''), SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES, 'публичный');
+        $fingerprint = self::fingerprint($publicKey);
+        $declaredFingerprint = (string) ($release['signing_key_fingerprint'] ?? '');
+        if ($declaredFingerprint === '' || !hash_equals($fingerprint, $declaredFingerprint)) {
+            throw new RuntimeException('Fingerprint production signing key не совпадает с trusted keyring');
+        }
         $signature = base64_decode(trim($signatureBase64), true);
         if ($signature === false || strlen($signature) !== SODIUM_CRYPTO_SIGN_BYTES) {
             throw new UpdateValidationException(
@@ -75,6 +107,12 @@ final class ReleaseSignature
                 'Ed25519 подпись обновления недействительна',
             );
         }
+        return [
+            'key_id' => $keyId,
+            'trust_level' => $keyTrustLevel,
+            'fingerprint' => $fingerprint,
+            'public_key' => 'base64:' . base64_encode($publicKey),
+        ];
     }
 
     public static function sign(array $release, string $privateKeyFile): string
@@ -129,6 +167,14 @@ final class ReleaseSignature
         }
     }
 
+    public static function fingerprint(string $publicKey): string
+    {
+        if (strlen($publicKey) !== SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES) {
+            throw new RuntimeException('Некорректный Ed25519 public key для fingerprint');
+        }
+        return 'sha256:' . hash('sha256', $publicKey);
+    }
+
     private static function loadKeyring(string $path): array
     {
         if ($path === '' || is_link($path) || !is_file($path)) {
@@ -142,7 +188,29 @@ final class ReleaseSignature
         if (!is_array($keyring) || ($keyring['product'] ?? '') !== 'vpn-cabinet' || !is_array($keyring['keys'] ?? null)) {
             throw new RuntimeException('Некорректный keyring обновлений');
         }
+        $seen = [];
+        foreach ($keyring['keys'] as $key) {
+            if (!is_array($key)) {
+                throw new RuntimeException('Некорректная запись keyring обновлений');
+            }
+            $keyId = (string) ($key['key_id'] ?? '');
+            if (preg_match('/^[A-Za-z0-9._-]{1,96}$/D', $keyId) !== 1 || isset($seen[$keyId])) {
+                throw new RuntimeException('Некорректный или дублирующийся key ID в keyring');
+            }
+            $seen[$keyId] = true;
+            self::trustLevel((string) ($key['trust_level'] ?? ''), 'keyring');
+            self::decodeKey((string) ($key['public_key'] ?? ''), SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES, 'публичный');
+        }
         return $keyring;
+    }
+
+    private static function trustLevel(string $value, string $label): string
+    {
+        $value = strtolower(trim($value));
+        if (!in_array($value, self::TRUST_LEVELS, true)) {
+            throw new RuntimeException('Некорректный trust level (' . $label . ')');
+        }
+        return $value;
     }
 
     private static function decodeKey(string $value, int $expectedBytes, string $label): string

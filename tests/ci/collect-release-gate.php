@@ -73,6 +73,11 @@ if (!is_dir($reportsDirectory)) {
             if (!is_array($report)) {
                 throw new RuntimeException('Report root is not an object.');
             }
+            $reportSha256 = hash_file('sha256', $file->getPathname());
+            if (!is_string($reportSha256)) {
+                throw new RuntimeException('Cannot hash report.');
+            }
+            $report['_report_sha256'] = $reportSha256;
             $reports[] = $report;
         } catch (Throwable $exception) {
             $collectionErrors[] = $file->getPathname() . ': ' . $exception->getMessage();

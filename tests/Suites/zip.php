@@ -33,6 +33,7 @@ return static function (TestSuite $suite): void {
             'max_manifest_bytes' => 1048576,
             'install_claim_seconds' => 900,
             'signature_clock_skew_seconds' => 300,
+            'trust_level' => 'test',
             'keyring_path' => $fixture['keyring'],
         ], $overrides));
     };
@@ -87,6 +88,37 @@ return static function (TestSuite $suite): void {
         $test->assertSame('9.9.9-test', $manifest['app_version']);
         $test->assertSame('0.3.61', $manifest['schema_version']);
     });
+
+    $suite->test('REG-FINAL-03 production updater accepts only a production trust key', static function (TestContext $test) use ($configure): void {
+        $fixture = SignedUpdateFixture::createValidSignedPackage(
+            $test,
+            ['src/Fixture.php' => "<?php\nreturn true;\n"],
+            '0.4.0',
+            ['trust_level' => 'production'],
+        );
+        $configure($fixture, ['trust_level' => 'production']);
+        $manifest = (new UpdateService($test->tempDir('production-trust-root')))->validateArchive($fixture['package']);
+        $test->assertSame('production', $manifest['trust_level']);
+        $test->assertSame('v0.4.0-prod', $manifest['tag']);
+    });
+
+    foreach (['test', 'rc'] as $rejectedTrustLevel) {
+        $suite->test('REG-FINAL-03 production updater rejects ' . $rejectedTrustLevel . ' publisher trust', static function (TestContext $test) use ($configure, $expectRejected, $rejectedTrustLevel): void {
+            $fixture = SignedUpdateFixture::createValidSignedPackage(
+                $test,
+                ['src/Fixture.php' => "<?php\nreturn true;\n"],
+                '0.4.0',
+                ['trust_level' => $rejectedTrustLevel],
+            );
+            $configure($fixture, ['trust_level' => 'production']);
+            $expectRejected(
+                $test,
+                $test->tempDir('rejected-' . $rejectedTrustLevel . '-trust-root'),
+                $fixture['package'],
+                'не разрешен в окружении production',
+            );
+        });
+    }
 
     $suite->test('RB-02 signed manifest schema version must equal the latest packaged migration', static function (TestContext $test) use ($configure, $expectRejected): void {
         $migration = 'database/migrations/0.3.62_contract.sql';
@@ -188,6 +220,11 @@ return static function (TestSuite $suite): void {
         $root = $test->tempDir('vpn-validator-root');
         $trusted = SignedUpdateFixture::create($test, ['src/Fixture.php' => 'ok']);
         $wrong = SignedUpdateFixture::create($test, ['src/Fixture.php' => 'ok']);
+        $manifest = $trusted['manifest'];
+        $wrongFingerprint = \Vpn\Cabinet\Update\ReleaseSignature::fingerprint($wrong['public_key']);
+        $manifest['signing_key_fingerprint'] = $wrongFingerprint;
+        $manifest['build']['signing_key_fingerprint'] = $wrongFingerprint;
+        SignedUpdateFixture::replaceManifestAndRebuildPackage($trusted, $manifest);
         $configure($wrong);
         $expectRejected(
             $test,
@@ -200,8 +237,10 @@ return static function (TestSuite $suite): void {
 
     $suite->test('T11-SIGNATURE unknown key ID reaches keyring selection and fails closed', static function (TestContext $test) use ($configure, $expectRejected): void {
         $fixture = SignedUpdateFixture::create($test, ['src/Fixture.php' => 'ok']);
-        $fixture['release']['key_id'] = 'unknown-test-key';
-        SignedUpdateFixture::resignEnvelope($fixture);
+        $manifest = $fixture['manifest'];
+        $manifest['signing_key_id'] = 'unknown-test-key';
+        $manifest['build']['signing_key_id'] = 'unknown-test-key';
+        SignedUpdateFixture::replaceManifestAndRebuildPackage($fixture, $manifest);
         $configure($fixture);
         $expectRejected($test, $test->tempDir('vpn-validator-root'), $fixture['package'], 'Неизвестный key ID');
     });
@@ -262,6 +301,7 @@ return static function (TestSuite $suite): void {
     $suite->test('T11-DIGEST incorrect signed archive digest reaches payload digest comparison', static function (TestContext $test) use ($configure, $expectRejected): void {
         $fixture = SignedUpdateFixture::create($test, ['src/Fixture.php' => 'ok']);
         $fixture['release']['archive_sha256'] = str_repeat('0', 64);
+        $fixture['release']['payload_sha256'] = str_repeat('0', 64);
         SignedUpdateFixture::resignEnvelope($fixture);
         $configure($fixture);
         $expectRejected(
@@ -496,6 +536,7 @@ return static function (TestSuite $suite): void {
             'product' => 'vpn-cabinet',
             'keys' => [[
                 'key_id' => 'builder-test-key',
+                'trust_level' => 'test',
                 'public_key' => 'base64:' . base64_encode(sodium_crypto_sign_publickey($keypair)),
                 'active_from' => '2026-01-01T00:00:00Z',
                 'retired_at' => null,
@@ -592,6 +633,7 @@ return static function (TestSuite $suite): void {
             'product' => 'vpn-cabinet',
             'keys' => [[
                 'key_id' => 'rb02-test-release-key',
+                'trust_level' => 'test',
                 'public_key' => 'base64:' . base64_encode(sodium_crypto_sign_publickey($keypair)),
                 'active_from' => '2026-01-01T00:00:00Z',
                 'retired_at' => null,
@@ -709,6 +751,7 @@ return static function (TestSuite $suite): void {
             'product' => 'vpn-cabinet',
             'keys' => [[
                 'key_id' => 'upgrade-real-recovery-key',
+                'trust_level' => 'test',
                 'public_key' => 'base64:' . base64_encode(sodium_crypto_sign_publickey($keypair)),
                 'active_from' => '2026-01-01T00:00:00Z',
                 'retired_at' => null,

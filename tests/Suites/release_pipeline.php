@@ -67,6 +67,7 @@ return static function (TestSuite $suite): void {
             $database = $cell['database'] !== null ? MandatorySuiteManifest::database($manifest, $cell['database']) : null;
             $pass = array_sum(array_column($suiteSummaries, 'passed'));
             $reports[] = array_merge($expected, [
+                '_report_sha256' => hash('sha256', $cell['cell_id']),
                 'cell_id' => $cell['cell_id'],
                 'target' => $cell['target'],
                 'php_minor' => $cell['php'],
@@ -210,6 +211,12 @@ return static function (TestSuite $suite): void {
         $assertBlocked($test, $reports, 'Wrong report tree hash was not blocking');
     });
 
+    $suite->test('RELEASE-PIPELINE report without SHA-256 identity blocks artifact build', static function (TestContext $test) use ($createReports, $assertBlocked): void {
+        $reports = $createReports();
+        unset($reports[0]['_report_sha256']);
+        $assertBlocked($test, $reports, 'Report without SHA-256 identity was not blocking');
+    });
+
     $suite->test('RELEASE-PIPELINE missing canonical evidence file blocks artifact build', static function (TestContext $test): void {
         $missing = $test->tempDir('release-evidence-missing') . '/release-gate.json';
         $test->expectException(RuntimeException::class, static fn () => ReleaseGateContract::loadEvidence($missing), 'evidence is missing');
@@ -237,11 +244,15 @@ return static function (TestSuite $suite): void {
         $test->assertFalse(is_file($artifact), 'Blocked production build left an artifact.');
     });
 
-    $suite->test('RELEASE-PIPELINE workflow hard dependency is gate build sign publish', static function (TestContext $test): void {
+    $suite->test('RELEASE-PIPELINE workflow hard dependency is signed tag gate build sign audit publish', static function (TestContext $test): void {
         $workflow = (string) file_get_contents(BASE_PATH . '/.github/workflows/release.yml');
+        $test->assertContains('verify-production-tag:', $workflow);
+        $test->assertContains('needs: verify-production-tag', $workflow);
         $test->assertContains('release-gate:', $workflow);
         $test->assertContains('needs: release-gate', $workflow);
         $test->assertContains('needs: build', $workflow);
         $test->assertContains('needs: sign', $workflow);
+        $test->assertContains('bin/create-release-evidence.php', $workflow);
+        $test->assertContains('bin/audit-production-release.php', $workflow);
     });
 };

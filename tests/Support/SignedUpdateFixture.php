@@ -16,7 +16,7 @@ final class SignedUpdateFixture
 {
     /**
      * @param array<string,string> $files
-     * @param array{key_id?:string,active_from?:string,retired_at?:?string,revoked_at?:?string,issued_at?:string,migrations?:list<string>,schema_version?:string,git_state?:string,commit_sha?:?string,provenance?:string} $options
+     * @param array{key_id?:string,trust_level?:string,active_from?:string,retired_at?:?string,revoked_at?:?string,issued_at?:string,migrations?:list<string>,schema_version?:string,git_state?:string,commit_sha?:?string,provenance?:string} $options
      * @return array{package:string,keyring:string,public_key:string,secret_key:string,manifest:array,release:array,payload:string}
      */
     public static function create(TestContext $test, array $files, string $version = '9.9.9-test', array $options = []): array
@@ -26,7 +26,7 @@ final class SignedUpdateFixture
 
     /**
      * @param array<string,string> $files
-     * @param array{key_id?:string,active_from?:string,retired_at?:?string,revoked_at?:?string,issued_at?:string,migrations?:list<string>,schema_version?:string,git_state?:string,commit_sha?:?string,provenance?:string} $options
+     * @param array{key_id?:string,trust_level?:string,active_from?:string,retired_at?:?string,revoked_at?:?string,issued_at?:string,migrations?:list<string>,schema_version?:string,git_state?:string,commit_sha?:?string,provenance?:string} $options
      * @return array{package:string,keyring:string,public_key:string,secret_key:string,manifest:array,release:array,payload:string}
      */
     public static function createValidSignedPackage(
@@ -64,16 +64,48 @@ final class SignedUpdateFixture
         }
         $manifestDigest = ReleaseManifest::digest($manifestFiles, $version, $schemaVersion);
         $issuedAt = $options['issued_at'] ?? gmdate(DATE_ATOM);
+        $trustLevel = strtolower((string) ($options['trust_level'] ?? 'test'));
+        $production = $trustLevel === 'production';
+        $tag = (string) ($options['tag'] ?? ('v' . $version . ($production ? '-prod' : '-test')));
+        $commitSha = $options['commit_sha'] ?? ($production ? str_repeat('b', 40) : null);
+        $treeHash = $production ? str_repeat('c', 40) : null;
+        $mandatoryManifestSha256 = $production ? str_repeat('d', 64) : null;
+        $gateDigest = $production ? str_repeat('e', 64) : null;
+        $keypair = sodium_crypto_sign_keypair();
+        $secretKey = sodium_crypto_sign_secretkey($keypair);
+        $publicKey = sodium_crypto_sign_publickey($keypair);
+        $keyId = $options['key_id'] ?? 'test-release-key';
+        $fingerprint = ReleaseSignature::fingerprint($publicKey);
+        $migrationManifest = [];
+        foreach ((array) ($options['migrations'] ?? []) as $migration) {
+            $migrationManifest[] = [
+                'path' => (string) $migration,
+                'sha256' => (string) ($manifestFiles[(string) $migration]['sha256'] ?? ''),
+            ];
+        }
         $build = [
-            'schema' => 1,
+            'schema' => 2,
             'product' => ReleaseIdentity::PRODUCT,
             'app_version' => $version,
             'schema_version' => $schemaVersion,
             'build_timestamp' => $issuedAt,
-            'commit_sha' => $options['commit_sha'] ?? null,
-            'git_state' => $options['git_state'] ?? 'unavailable',
-            'provenance' => $options['provenance'] ?? 'history_unavailable',
+            'commit_sha' => $commitSha,
+            'tree_hash' => $treeHash,
+            'git_state' => $options['git_state'] ?? ($production ? 'clean' : 'unavailable'),
+            'clean_tree' => $production,
+            'provenance' => $options['provenance'] ?? ($production ? 'git' : 'history_unavailable'),
             'manifest_digest' => $manifestDigest,
+            'source_manifest_digest' => $manifestDigest,
+            'tag' => $tag,
+            'trust_level' => $trustLevel,
+            'legacy_source_release_sha256' => str_repeat('a', 64),
+            'mandatory_manifest_sha256' => $mandatoryManifestSha256,
+            'release_gate_sha256' => $gateDigest,
+            'mandatory_gate_evidence_sha256' => $gateDigest,
+            'migration_manifest' => $migrationManifest,
+            'signing_key_id' => $keyId,
+            'signing_key_fingerprint' => $fingerprint,
+            'test_build' => !$production,
         ];
         $metadata = CanonicalJson::encode($build);
         $files[ReleaseIdentity::METADATA_FILE] = $metadata;
@@ -90,6 +122,14 @@ final class SignedUpdateFixture
             'schema_version' => $schemaVersion,
             'min_app_version' => '0.3.42',
             'manifest_digest' => $manifestDigest,
+            'source_manifest_digest' => $manifestDigest,
+            'tag' => $tag,
+            'trust_level' => $trustLevel,
+            'legacy_source_release_sha256' => str_repeat('a', 64),
+            'mandatory_gate_evidence_sha256' => $gateDigest,
+            'signing_key_id' => $keyId,
+            'signing_key_fingerprint' => $fingerprint,
+            'migration_manifest' => $migrationManifest,
             'build' => $build,
             'files' => $manifestFiles,
             'migrations' => $options['migrations'] ?? [],
@@ -109,20 +149,28 @@ final class SignedUpdateFixture
         if (!$payload->close()) {
             throw new RuntimeException('Cannot close fixture payload');
         }
-
-        $keypair = sodium_crypto_sign_keypair();
-        $secretKey = sodium_crypto_sign_secretkey($keypair);
-        $publicKey = sodium_crypto_sign_publickey($keypair);
-        $keyId = $options['key_id'] ?? 'test-release-key';
         $release = [
             'schema' => 2,
             'product' => ReleaseIdentity::PRODUCT,
             'app_version' => $version,
             'schema_version' => $schemaVersion,
             'key_id' => $keyId,
+            'signing_key_id' => $keyId,
+            'signing_key_fingerprint' => $fingerprint,
+            'trust_level' => $trustLevel,
+            'tag' => $tag,
             'issued_at' => $issuedAt,
+            'commit_sha' => $commitSha,
+            'tree_hash' => $treeHash,
             'archive_sha256' => hash_file('sha256', $payloadPath),
+            'payload_sha256' => hash_file('sha256', $payloadPath),
             'manifest_digest' => $manifestDigest,
+            'source_manifest_digest' => $manifestDigest,
+            'legacy_source_release_sha256' => str_repeat('a', 64),
+            'mandatory_manifest_sha256' => $mandatoryManifestSha256,
+            'release_gate_sha256' => $gateDigest,
+            'mandatory_gate_evidence_sha256' => $gateDigest,
+            'migration_manifest' => $migrationManifest,
             'build' => $build,
             'manifest' => $manifest,
         ];
@@ -131,6 +179,7 @@ final class SignedUpdateFixture
             'product' => 'vpn-cabinet',
             'keys' => [[
                 'key_id' => $keyId,
+                'trust_level' => $trustLevel,
                 'public_key' => 'base64:' . base64_encode($publicKey),
                 'active_from' => $options['active_from'] ?? '2026-01-01T00:00:00Z',
                 'retired_at' => $options['retired_at'] ?? null,
@@ -301,12 +350,23 @@ final class SignedUpdateFixture
             (string) ($manifest['schema_version'] ?? ''),
         );
         $build = is_array($manifest['build'] ?? null) ? $manifest['build'] : [];
-        $build['schema'] = 1;
+        $build['schema'] = 2;
         $build['product'] = ReleaseIdentity::PRODUCT;
         $build['app_version'] = (string) ($manifest['app_version'] ?? '');
         $build['schema_version'] = (string) ($manifest['schema_version'] ?? '');
         $build['manifest_digest'] = $manifestDigest;
+        $build['source_manifest_digest'] = $manifestDigest;
         $manifest['manifest_digest'] = $manifestDigest;
+        $manifest['source_manifest_digest'] = $manifestDigest;
+        $migrationManifest = [];
+        foreach ((array) ($manifest['migrations'] ?? []) as $migration) {
+            $migrationManifest[] = [
+                'path' => (string) $migration,
+                'sha256' => (string) ($manifest['files'][(string) $migration]['sha256'] ?? ''),
+            ];
+        }
+        $build['migration_manifest'] = $migrationManifest;
+        $manifest['migration_manifest'] = $migrationManifest;
         $manifest['build'] = $build;
         $metadata = CanonicalJson::encode($build);
         $manifest['files'][ReleaseIdentity::METADATA_FILE] = [
@@ -325,6 +385,15 @@ final class SignedUpdateFixture
         $fixture['release']['app_version'] = (string) $manifest['app_version'];
         $fixture['release']['schema_version'] = (string) $manifest['schema_version'];
         $fixture['release']['manifest_digest'] = (string) $manifest['manifest_digest'];
+        $fixture['release']['source_manifest_digest'] = (string) $manifest['source_manifest_digest'];
+        $fixture['release']['migration_manifest'] = $manifest['migration_manifest'];
+        $fixture['release']['tag'] = (string) ($manifest['tag'] ?? '');
+        $fixture['release']['trust_level'] = (string) ($manifest['trust_level'] ?? '');
+        $fixture['release']['legacy_source_release_sha256'] = (string) ($manifest['legacy_source_release_sha256'] ?? '');
+        $fixture['release']['mandatory_gate_evidence_sha256'] = $manifest['mandatory_gate_evidence_sha256'] ?? null;
+        $fixture['release']['signing_key_id'] = (string) ($manifest['signing_key_id'] ?? '');
+        $fixture['release']['key_id'] = (string) ($manifest['signing_key_id'] ?? '');
+        $fixture['release']['signing_key_fingerprint'] = (string) ($manifest['signing_key_fingerprint'] ?? '');
         $fixture['release']['build'] = $manifest['build'];
         $fixture['release']['manifest'] = $manifest;
         $fixture['release']['issued_at'] = (string) ($manifest['build']['build_timestamp'] ?? $fixture['release']['issued_at']);
@@ -370,6 +439,7 @@ final class SignedUpdateFixture
             throw new RuntimeException('Cannot hash modified fixture payload');
         }
         $fixture['release']['archive_sha256'] = $digest;
+        $fixture['release']['payload_sha256'] = $digest;
         $signature = base64_encode(sodium_crypto_sign_detached(
             ReleaseSignature::message($fixture['release']),
             $fixture['secret_key'],

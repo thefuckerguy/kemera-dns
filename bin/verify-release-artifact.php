@@ -23,8 +23,9 @@ $evidencePath = $argv[1] ?? '';
 $planPath = $argv[2] ?? '';
 $artifactPath = $argv[3] ?? '';
 $outputPath = $argv[4] ?? '';
+$releaseTag = $argv[5] ?? (string) (getenv('RELEASE_TAG') ?: '');
 if ($evidencePath === '' || $planPath === '' || $artifactPath === '' || $outputPath === '') {
-    fwrite(STDERR, "Usage: php bin/verify-release-artifact.php release-gate.json release-build.json artifact.zip release-manifest.json\n");
+    fwrite(STDERR, "Usage: php bin/verify-release-artifact.php release-gate.json release-build.json artifact.zip release-manifest.json v0.4.0-prod\n");
     exit(2);
 }
 $absolute = static fn (string $path): string => str_starts_with($path, '/') ? $path : BASE_PATH . '/' . $path;
@@ -36,9 +37,10 @@ $outputPath = $absolute($outputPath);
 try {
     $git = GitTreeIdentity::capture(BASE_PATH);
     $identityReader = new ReleaseIdentity(BASE_PATH);
+    $releaseTag = $releaseTag !== '' ? $releaseTag : 'v' . $identityReader->appVersion();
     $tagCommitSha = GitTreeIdentity::assertReleaseTag(
         BASE_PATH,
-        'v' . $identityReader->appVersion(),
+        $releaseTag,
         $identityReader->appVersion(),
     );
     $mandatoryManifestSha256 = hash_file('sha256', BASE_PATH . '/tests/mandatory-suites.json');
@@ -56,7 +58,7 @@ try {
         throw new RuntimeException('Mandatory suite manifest is invalid.');
     }
     $identity = [
-        'release' => 'v' . $identityReader->appVersion(),
+        'release' => $releaseTag,
         'commit_sha' => $git['commit_sha'],
         'tested_commit_sha' => $git['commit_sha'],
         'tag_commit_sha' => $tagCommitSha,
@@ -101,6 +103,20 @@ try {
     if (!is_array($releaseManifest) || !is_array($releaseManifest['build'] ?? null)) {
         throw new RuntimeException('Signed release manifest is invalid.');
     }
+    foreach (['tag', 'payload_sha256', 'source_manifest_digest', 'migration_manifest', 'legacy_source_release_sha256', 'mandatory_gate_evidence_sha256', 'signing_key_id', 'signing_key_fingerprint', 'trust_level'] as $field) {
+        if (!array_key_exists($field, $releaseManifest)) {
+            throw new RuntimeException('Signed release manifest is missing production field: ' . $field);
+        }
+    }
+    if (
+        ($releaseManifest['trust_level'] ?? null) !== 'production'
+        || !hash_equals($releaseTag, (string) $releaseManifest['tag'])
+        || !hash_equals((string) $releaseManifest['payload_sha256'], (string) ($releaseManifest['archive_sha256'] ?? ''))
+        || !hash_equals((string) $releaseManifest['source_manifest_digest'], (string) ($releaseManifest['manifest_digest'] ?? ''))
+        || !hash_equals((string) $releaseManifest['signing_key_id'], (string) ($releaseManifest['key_id'] ?? ''))
+    ) {
+        throw new RuntimeException('Signed release production identity aliases mismatch.');
+    }
     foreach (['commit_sha', 'tree_hash', 'mandatory_manifest_sha256'] as $field) {
         if (
             !hash_equals((string) $identity[$field], (string) ($releaseManifest[$field] ?? ''))
@@ -109,7 +125,10 @@ try {
             throw new RuntimeException('Signed release identity mismatch: ' . $field);
         }
     }
-    if (!hash_equals($evidenceSha256, (string) ($releaseManifest['release_gate_sha256'] ?? ''))) {
+    if (
+        !hash_equals($evidenceSha256, (string) ($releaseManifest['release_gate_sha256'] ?? ''))
+        || !hash_equals($evidenceSha256, (string) ($releaseManifest['mandatory_gate_evidence_sha256'] ?? ''))
+    ) {
         throw new RuntimeException('Signed release references different gate evidence.');
     }
     if (($releaseManifest['build']['test_build'] ?? null) !== false || ($releaseManifest['build']['clean_tree'] ?? null) !== true) {

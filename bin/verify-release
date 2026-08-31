@@ -1,0 +1,169 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+if (PHP_SAPI !== 'cli') {
+    exit("CLI only\n");
+}
+if (!extension_loaded('zip') || !extension_loaded('sodium')) {
+    fwrite(STDERR, "PRODUCTION_RELEASE_BLOCKED PHP ext-zip and ext-sodium are required\n");
+    exit(1);
+}
+
+define('BASE_PATH', dirname(__DIR__));
+spl_autoload_register(static function (string $class): void {
+    $prefix = 'Vpn\\Cabinet\\';
+    if (!str_starts_with($class, $prefix)) {
+        return;
+    }
+    $path = BASE_PATH . '/src/' . str_replace('\\', '/', substr($class, strlen($prefix))) . '.php';
+    if (is_file($path)) {
+        require $path;
+    }
+});
+
+use Vpn\Cabinet\Core\Config;
+use Vpn\Cabinet\Release\GitTreeIdentity;
+use Vpn\Cabinet\Release\ReleaseGateContract;
+use Vpn\Cabinet\Release\ReleaseIdentity;
+use Vpn\Cabinet\Update\CanonicalJson;
+use Vpn\Cabinet\Update\UpdateService;
+
+$artifactArgument = $argv[1] ?? '';
+$keyringArgument = $argv[2] ?? (string) (getenv('UPDATE_KEYRING_PATH') ?: '');
+$evidenceArgument = $argv[3] ?? (string) (getenv('RELEASE_GATE_EVIDENCE') ?: '');
+$sourceArgument = $argv[4] ?? BASE_PATH;
+if ($artifactArgument === '' || $keyringArgument === '' || $evidenceArgument === '') {
+    fwrite(
+        STDERR,
+        "Usage: bin/verify-release /path/to/artifact.zip /external/production-keyring.json /path/to/release-gate.json [source-checkout]\n",
+    );
+    exit(2);
+}
+
+$absolute = static function (string $path): string {
+    if (str_starts_with($path, '/')) {
+        return $path;
+    }
+    return BASE_PATH . '/' . $path;
+};
+$artifactPath = $absolute($artifactArgument);
+$keyringPath = $absolute($keyringArgument);
+$evidencePath = $absolute($evidenceArgument);
+$sourcePath = realpath($absolute($sourceArgument));
+
+try {
+    if ($sourcePath === false || !is_dir($sourcePath)) {
+        throw new RuntimeException('Source checkout is unavailable.');
+    }
+    foreach ([$artifactPath, $keyringPath, $evidencePath] as $path) {
+        if (!is_file($path) || is_link($path)) {
+            throw new RuntimeException('Verification input is missing or unsafe: ' . basename($path));
+        }
+    }
+
+    Config::bootstrap([
+        'updates' => [
+            'max_zip_mb' => 50,
+            'max_entries' => 2000,
+            'max_file_mb' => 16,
+            'max_uncompressed_mb' => 128,
+            'max_compression_ratio' => 100,
+            'max_manifest_bytes' => 1048576,
+            'signature_clock_skew_seconds' => 300,
+            'trust_level' => 'production',
+            'keyring_path' => $keyringPath,
+        ],
+    ]);
+
+    $manifest = (new UpdateService($sourcePath))->validateArchive($artifactPath);
+    $package = new ZipArchive();
+    if ($package->open($artifactPath) !== true) {
+        throw new RuntimeException('Production artifact cannot be opened after updater validation.');
+    }
+    try {
+        $releaseRaw = $package->getFromName('release.json');
+        if (!is_string($releaseRaw)) {
+            throw new RuntimeException('Production artifact has no release.json.');
+        }
+        $release = json_decode($releaseRaw, true, 256, JSON_THROW_ON_ERROR);
+    } finally {
+        if (!$package->close()) {
+            throw new RuntimeException('Production artifact close failed.');
+        }
+    }
+    if (!is_array($release) || !is_array($release['build'] ?? null)) {
+        throw new RuntimeException('Production release envelope is invalid.');
+    }
+    if (($release['trust_level'] ?? null) !== 'production' || ($release['build']['test_build'] ?? true) !== false) {
+        throw new RuntimeException('Artifact is not a production-trust non-test build.');
+    }
+    foreach (['app_version', 'schema_version', 'tag', 'commit_sha', 'tree_hash', 'source_manifest_digest', 'payload_sha256', 'legacy_source_release_sha256', 'mandatory_gate_evidence_sha256', 'signing_key_id', 'signing_key_fingerprint'] as $field) {
+        if (!array_key_exists($field, $release) || $release[$field] === '' || $release[$field] === null) {
+            throw new RuntimeException('Production release identity field is missing: ' . $field);
+        }
+    }
+    if (
+        !hash_equals((string) $release['payload_sha256'], (string) ($release['archive_sha256'] ?? ''))
+        || !hash_equals((string) $release['source_manifest_digest'], (string) ($release['manifest_digest'] ?? ''))
+        || !hash_equals((string) $release['signing_key_id'], (string) ($release['key_id'] ?? ''))
+        || !hash_equals(CanonicalJson::encode($release['migration_manifest'] ?? null), CanonicalJson::encode($manifest['migration_manifest'] ?? null))
+    ) {
+        throw new RuntimeException('Production release aliases or migration identity do not match.');
+    }
+
+    $evidenceSha256 = hash_file('sha256', $evidencePath);
+    if (!is_string($evidenceSha256) || !hash_equals($evidenceSha256, (string) $release['mandatory_gate_evidence_sha256'])) {
+        throw new RuntimeException('Mandatory release-gate evidence digest mismatch.');
+    }
+    $evidence = ReleaseGateContract::loadEvidence($evidencePath);
+    if (($evidence['gate_status'] ?? null) !== 'PASS' || (int) ($evidence['total_fail'] ?? -1) !== 0 || (int) ($evidence['total_skip'] ?? -1) !== 0) {
+        throw new RuntimeException('Mandatory release-gate evidence is not a strict PASS.');
+    }
+    $evidenceFields = [
+        'release' => 'tag',
+        'commit_sha' => 'commit_sha',
+        'tree_hash' => 'tree_hash',
+        'app_version' => 'app_version',
+        'schema_version' => 'schema_version',
+        'legacy_release_sha256' => 'legacy_source_release_sha256',
+        'mandatory_manifest_sha256' => 'mandatory_manifest_sha256',
+    ];
+    foreach ($evidenceFields as $evidenceField => $releaseField) {
+        if (!hash_equals((string) ($evidence[$evidenceField] ?? ''), (string) ($release[$releaseField] ?? ''))) {
+            throw new RuntimeException('Gate/artifact identity mismatch: ' . $evidenceField);
+        }
+    }
+
+    $git = GitTreeIdentity::capture($sourcePath);
+    if (($git['clean_tree'] ?? null) !== true) {
+        throw new RuntimeException('Independent source checkout is dirty.');
+    }
+    $tagCommit = GitTreeIdentity::assertReleaseTag(
+        $sourcePath,
+        (string) $release['tag'],
+        (string) $release['app_version'],
+    );
+    if (
+        !hash_equals((string) $release['commit_sha'], (string) $git['commit_sha'])
+        || !hash_equals((string) $release['tree_hash'], (string) $git['tree_hash'])
+        || !hash_equals((string) $release['commit_sha'], $tagCommit)
+    ) {
+        throw new RuntimeException('Signed tag, source tree and artifact commit identity differ.');
+    }
+    $identity = new ReleaseIdentity($sourcePath);
+    if (
+        !hash_equals($identity->appVersion(), (string) $release['app_version'])
+        || !hash_equals($identity->schemaVersion(), (string) $release['schema_version'])
+        || !hash_equals(trim((string) file_get_contents($sourcePath . '/VERSION')), (string) $manifest['app_version'])
+        || !hash_equals(trim((string) file_get_contents($sourcePath . '/SCHEMA_VERSION')), (string) $manifest['schema_version'])
+    ) {
+        throw new RuntimeException('APP_VERSION or SCHEMA_VERSION identity mismatch.');
+    }
+
+    echo 'PRODUCTION_RELEASE_VERIFIED' . PHP_EOL;
+} catch (Throwable $exception) {
+    fwrite(STDERR, 'PRODUCTION_RELEASE_BLOCKED ' . $exception->getMessage() . PHP_EOL);
+    exit(1);
+}

@@ -23,6 +23,7 @@ if [[ -z "${php_versions}" || -z "${database_engines}" ]]; then
 fi
 
 report_root="build/reports/docker-matrix-$(date -u +%Y%m%d%H%M%S)-$$"
+release_name="${RELEASE_NAME:-v$(tr -d '\r\n' < VERSION)}"
 collector_image=""
 matrix_failed=0
 
@@ -64,7 +65,7 @@ TEST_PHP_DOCKER_IMAGE="${collector_image}" \
       tests/ci/collect-release-gate.php \
       "--reports-dir=${report_root}" \
       --output=build/release-gate.json \
-      "--release=v$(tr -d '\r\n' < VERSION)" \
+      "--release=${release_name}" \
   || collector_exit=$?
 
 if [[ "${matrix_failed}" -eq 0 && "${collector_exit}" -eq 0 ]]; then

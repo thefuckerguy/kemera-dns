@@ -58,6 +58,10 @@ final class ReleaseGateContract
                 continue;
             }
             unset($reportsByCell[$cellId]);
+            $reportSha256 = (string) ($report['_report_sha256'] ?? '');
+            if (preg_match('/^[a-f0-9]{64}$/D', $reportSha256) !== 1) {
+                $errors[] = $cellId . ' has no report SHA-256.';
+            }
             foreach (['release', 'commit_sha', 'tree_hash', 'app_version', 'schema_version', 'mandatory_manifest_sha256', 'fixture_release_sha256'] as $field) {
                 if (!hash_equals((string) ($expected[$field] ?? ''), (string) ($report[$field] ?? ''))) {
                     $errors[] = $cellId . ' has wrong ' . $field . '.';
@@ -236,6 +240,7 @@ final class ReleaseGateContract
                 'pass' => $cellPass,
                 'fail' => $cellFail,
                 'skip' => $cellSkip,
+                'report_sha256' => $reportSha256,
                 'upgrade_status' => $upgradeStatus,
                 'status' => (string) ($report['status'] ?? 'FAIL'),
             ];

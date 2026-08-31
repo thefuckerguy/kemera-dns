@@ -9,7 +9,33 @@ permissions:
   contents: read
 
 jobs:
+  verify-production-tag:
+    name: Verify production tag before release gate
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify annotated tag and approved OpenPGP signer
+        shell: bash
+        env:
+          GIT_SIGNING_PUBLIC_KEY: ${{ vars.VPN_CABINET_GIT_SIGNING_PUBLIC_KEY }}
+          GIT_SIGNING_FINGERPRINT: ${{ vars.VPN_CABINET_GIT_SIGNING_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          test -n "$GIT_SIGNING_PUBLIC_KEY"
+          test -n "$GIT_SIGNING_FINGERPRINT"
+          printf '%s' "$GIT_SIGNING_PUBLIC_KEY" | gpg --batch --import
+          app_version="$(tr -d '\r\n' < VERSION)"
+          test "$GITHUB_REF_NAME" = "v${app_version}" || test "$GITHUB_REF_NAME" = "v${app_version}-prod"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-list -n 1 "$GITHUB_REF_NAME")" = "$GITHUB_SHA"
+          test "$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")" = tag
+          signer="$(git verify-tag --raw "$GITHUB_REF_NAME" 2>&1 | awk '/\[GNUPG:\] VALIDSIG /{print $3; exit}')"
+          test "$signer" = "$GIT_SIGNING_FINGERPRINT"
+
   release-gate:
+    needs: verify-production-tag
     uses: ./.github/workflows/ci.yml
     with:
       release: ${{ github.ref_name }}
@@ -36,13 +62,22 @@ jobs:
           path: build
       - name: Verify tag, canonical versions and schema ceiling
         shell: bash
+        env:
+          GIT_SIGNING_PUBLIC_KEY: ${{ vars.VPN_CABINET_GIT_SIGNING_PUBLIC_KEY }}
+          GIT_SIGNING_FINGERPRINT: ${{ vars.VPN_CABINET_GIT_SIGNING_FINGERPRINT }}
         run: |
           set -euo pipefail
+          test -n "$GIT_SIGNING_PUBLIC_KEY"
+          test -n "$GIT_SIGNING_FINGERPRINT"
+          printf '%s' "$GIT_SIGNING_PUBLIC_KEY" | gpg --batch --import
           app_version="$(tr -d '\r\n' < VERSION)"
           schema_version="$(tr -d '\r\n' < SCHEMA_VERSION)"
-          test "$GITHUB_REF_NAME" = "v${app_version}"
+          test "$GITHUB_REF_NAME" = "v${app_version}" || test "$GITHUB_REF_NAME" = "v${app_version}-prod"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-list -n 1 "$GITHUB_REF_NAME")" = "$GITHUB_SHA"
+          test "$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")" = tag
+          signer="$(git verify-tag --raw "$GITHUB_REF_NAME" 2>&1 | awk '/\[GNUPG:\] VALIDSIG /{print $3; exit}')"
+          test "$signer" = "$GIT_SIGNING_FINGERPRINT"
           latest_schema="$(find database/migrations -maxdepth 1 -type f -name '*.sql' -printf '%f\n' | sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+)_.*/\1/' | sort -V | tail -1)"
           test "$latest_schema" = "$schema_version"
       - name: Materialize release build authorization
@@ -53,12 +88,14 @@ jobs:
           path: |
             build/release-gate.json
             build/release-build.json
+            build/collected/**/*.json
           if-no-files-found: error
 
   sign:
     name: Build and sign authorized production artifact
     needs: build
     runs-on: ubuntu-24.04
+    environment: production-signing
     steps:
       - uses: actions/checkout@v4
         with:
@@ -81,11 +118,23 @@ jobs:
           test -n "$RELEASE_SIGNING_KEY"
           umask 077
           printf '%s' "$RELEASE_SIGNING_KEY" > "$RUNNER_TEMP/vpn-cabinet-release.key"
+      - name: Materialize external production public keyring
+        shell: bash
+        env:
+          RELEASE_PUBLIC_KEYRING: ${{ vars.VPN_CABINET_RELEASE_PUBLIC_KEYRING }}
+        run: |
+          set -euo pipefail
+          test -n "$RELEASE_PUBLIC_KEYRING"
+          umask 077
+          printf '%s' "$RELEASE_PUBLIC_KEYRING" > "$RUNNER_TEMP/vpn-cabinet-production-keyring.json"
       - name: Build signed canonical release from tested SHA
         shell: bash
         env:
           RELEASE_GATE_EVIDENCE: ${{ github.workspace }}/build/release-gate.json
+          RELEASE_TAG: ${{ github.ref_name }}
           UPDATE_SIGNING_KEY_ID: ${{ vars.VPN_CABINET_RELEASE_KEY_ID }}
+          UPDATE_SIGNING_TRUST_LEVEL: production
+          UPDATE_KEYRING_PATH: ${{ runner.temp }}/vpn-cabinet-production-keyring.json
         run: |
           set -euo pipefail
           app_version="$(tr -d '\r\n' < VERSION)"
@@ -96,16 +145,35 @@ jobs:
             "$RUNNER_TEMP/vpn-cabinet-update-${app_version}.zip" \
             "$min_app_version" \
             "$UPDATE_SIGNING_KEY_ID" \
-            "$RUNNER_TEMP/vpn-cabinet-release.key"
+            "$RUNNER_TEMP/vpn-cabinet-release.key" \
+            production
           php bin/verify-release-artifact.php \
             build/release-gate.json \
             build/release-build.json \
             "$RUNNER_TEMP/vpn-cabinet-update-${app_version}.zip" \
-            build/release-manifest.json
+            build/release-manifest.json \
+            "$RELEASE_TAG"
+          bin/verify-release "$RUNNER_TEMP/vpn-cabinet-update-${app_version}.zip"
+          php bin/create-release-evidence.php \
+            "$RUNNER_TEMP/vpn-cabinet-update-${app_version}.zip" \
+            build/release-gate.json \
+            "$UPDATE_KEYRING_PATH" \
+            build/collected \
+            "$RUNNER_TEMP/release-evidence"
+          php bin/audit-production-release.php \
+            "$RUNNER_TEMP/vpn-cabinet-update-${app_version}.zip" \
+            "$UPDATE_KEYRING_PATH" \
+            build/release-gate.json \
+            "$RUNNER_TEMP/release-evidence/RELEASE-EVIDENCE.json" \
+            "$RUNNER_TEMP/production-release-acceptance.md" \
+            .
           mkdir -p build/publish
           cp "$RUNNER_TEMP/vpn-cabinet-update-${app_version}.zip" build/publish/
           (cd build/publish && sha256sum "vpn-cabinet-update-${app_version}.zip" > "vpn-cabinet-update-${app_version}.zip.sha256")
           cp build/release-gate.json build/release-build.json build/release-manifest.json build/publish/
+          cp "$RUNNER_TEMP/release-evidence/RELEASE-EVIDENCE.json" build/publish/
+          cp "$RUNNER_TEMP/release-evidence/RELEASE-EVIDENCE.md" build/publish/
+          cp "$RUNNER_TEMP/production-release-acceptance.md" build/publish/
       - uses: actions/upload-artifact@v4
         with:
           name: signed-release
@@ -133,3 +201,6 @@ jobs:
             release/release-gate.json
             release/release-build.json
             release/release-manifest.json
+            release/RELEASE-EVIDENCE.json
+            release/RELEASE-EVIDENCE.md
+            release/production-release-acceptance.md

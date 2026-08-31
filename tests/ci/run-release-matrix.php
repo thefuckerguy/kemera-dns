@@ -13,6 +13,7 @@ $reportDirectory = BASE_PATH . '/build/reports';
 $gateStarted = microtime(true);
 $gateStartedAt = gmdate(DATE_ATOM);
 $matrixReportRoot = 'build/reports/matrix-run-' . gmdate('YmdHis') . '-' . bin2hex(random_bytes(3));
+$releaseName = trim((string) (getenv('RELEASE_NAME') ?: 'v' . trim((string) file_get_contents(BASE_PATH . '/VERSION'))));
 
 $findExecutable = static function (string $candidate): ?string {
     if (str_contains($candidate, '/')) {
@@ -146,7 +147,7 @@ if ($binaries !== []) {
         'tests/ci/collect-release-gate.php',
         '--reports-dir=' . $matrixReportRoot,
         '--output=build/release-gate.json',
-        '--release=v' . trim((string) file_get_contents(BASE_PATH . '/VERSION')),
+        '--release=' . $releaseName,
     ], $baseEnvironment);
 }
 
@@ -164,7 +165,7 @@ $passed = $configurationErrors === []
     && $collectorExit === 0;
 $summary = [
     'schema' => 1,
-    'release' => 'v' . $releaseIdentity->appVersion(),
+    'release' => $releaseName,
     'commit_sha' => $commitSha,
     'tested_commit_sha' => $commitSha,
     'tag_commit_sha' => $commitSha,

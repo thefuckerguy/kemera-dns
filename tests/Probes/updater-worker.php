@@ -25,6 +25,7 @@ Config::set('updates', [
     'max_manifest_bytes' => 1048576,
     'install_claim_seconds' => 900,
     'signature_clock_skew_seconds' => 300,
+    'trust_level' => 'test',
     'keyring_path' => $keyring,
 ]);
 

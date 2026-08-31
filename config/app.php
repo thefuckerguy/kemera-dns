@@ -165,6 +165,9 @@ return [
         'max_manifest_bytes' => Env::int('MAX_UPDATE_MANIFEST_BYTES', 1048576),
         'install_claim_seconds' => Env::int('UPDATE_INSTALL_CLAIM_SECONDS', 900),
         'signature_clock_skew_seconds' => Env::int('UPDATE_SIGNATURE_CLOCK_SKEW_SECONDS', 300),
+        // Production is fail-closed: test/RC publisher keys are never accepted
+        // unless an isolated non-production environment explicitly opts in.
+        'trust_level' => strtolower(Env::string('UPDATE_TRUST_LEVEL', 'production')),
         // Public keys are provisioned out-of-band and must stay outside BASE_PATH.
         'keyring_path' => Env::string('UPDATE_KEYRING_PATH', dirname(BASE_PATH) . '/vpn-cabinet-update-keys.json'),
     ],

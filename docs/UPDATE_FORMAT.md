@@ -11,8 +11,9 @@ Release envelope v2 использует контейнер из трех entrie
 точного размера они не могут пройти обязательную per-entry size validation.
 
 Подпись вычисляется над canonical JSON объекта с domain
-`vpn-cabinet-release-v2`, `key_id`, `issued_at`, обеими версиями, build metadata,
-manifest digest, manifest и `archive_sha256`. Поэтому SHA-256
+`vpn-cabinet-release-v2`, `key_id`, `trust_level`, production tag, public-key
+fingerprint, `issued_at`, обеими версиями, build metadata, ordered migration
+hashes, manifest digest, manifest и payload SHA-256. Поэтому SHA-256
 внутри manifest больше не является самоподписанным доказательством: package
 принимается только при действительном pinned public key.
 
@@ -27,6 +28,7 @@ Public-key keyring provision-ится отдельно от релиза и об
   "keys": [
     {
       "key_id": "release-2026-q3",
+      "trust_level": "production",
       "public_key": "base64:PUBLIC_ED25519_KEY",
       "active_from": "2026-07-01T00:00:00Z",
       "retired_at": null,
@@ -60,7 +62,8 @@ php bin/make-update.php \
   /secure/releases/vpn-cabinet-update-0.4.0.zip \
   0.3.42 \
   release-2026-q3 \
-  /secure/offline/release-ed25519.key
+  /secure/offline/release-ed25519.key \
+  production
 ```
 
 Builder отклоняет file/directory symlink и special entries, проверяет canonical
@@ -93,7 +96,7 @@ key ID и signing key должны дать одинаковые:
 `manifest_digest` и `signing_key_id`. Builder не заменяет clean-tree gate:
 release source перед запуском обязан иметь пустой `git status --porcelain`.
 
-Подробная provenance и baseline/tag процедура: `docs/RELEASE_PROVENANCE.md`.
+Подробная production key/tag процедура: `docs/PRODUCTION_RELEASE_SIGNING.md`.
 
 ## ZIP budgets
 

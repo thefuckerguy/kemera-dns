@@ -38,8 +38,9 @@ longer accepts a duplicate target-version argument. It generates and signs:
 - `clean`, `dirty` or `unavailable` Git state;
 - explicit `clean_tree` boolean;
 - `git` or `history_unavailable` provenance;
-- SHA-256 canonical file-manifest digest;
-- signing key ID.
+- production tag, SHA-256 canonical source-manifest digest and ordered migration hashes;
+- exact legacy source release and mandatory gate evidence SHA-256;
+- payload SHA-256, signing key ID/fingerprint, and publisher trust class.
 
 The manifest digest is SHA-256 over canonical JSON containing product,
 `app_version`, `schema_version` and every packaged file specification except the
@@ -78,12 +79,15 @@ git add .
 git commit -m "Establish VPN Cabinet 0.4.0 modernization baseline (prior history unavailable)"
 ```
 
-Only after the release gate is green, create the signed tag and publish it:
+Only after the release gate is green, create the signed tag. The existing
+`v0.4.0` tag is unsigned and is retained as RC evidence; production 0.4.0 uses
+the non-reused `v0.4.0-prod` tag:
 
 ```bash
-git tag -s v0.4.0 -m "VPN Cabinet 0.4.0 baseline; pre-baseline history unavailable"
+git tag -s v0.4.0-prod -m "VPN Cabinet 0.4.0 production release; pre-baseline history unavailable"
+git verify-tag v0.4.0-prod
 git push origin HEAD
-git push origin v0.4.0
+git push origin v0.4.0-prod
 ```
 
 Do not create backdated commits or tags for T01-T20. Subsequent releases use one
@@ -91,6 +95,7 @@ normal commit range and one signed/annotated `v<contents of VERSION>` tag. The
 GitHub release workflow rejects a tag/version mismatch, schema ceiling drift or
 dirty checkout before packaging.
 
-The offline Ed25519 release key remains outside the repository and application
-server. Absence of that key is a build/deployment boundary, not permission to
-publish an unsigned package.
+The complete production key custody, rotation, revocation and signed-tag policy
+is defined in `docs/PRODUCTION_RELEASE_SIGNING.md`. The offline Ed25519 release
+key remains outside the repository and application server. Absence of that key
+is a build/deployment boundary, not permission to publish an unsigned package.

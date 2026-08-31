@@ -93,11 +93,22 @@ final class GitTreeIdentity
     public static function assertReleaseTag(string $root, string $tag, string $appVersion): string
     {
         $expectedTag = 'v' . $appVersion;
-        if ($tag !== $expectedTag || preg_match('/^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/D', $tag) !== 1) {
-            throw new RuntimeException('Production release tag must match VERSION: ' . $expectedTag . '.');
+        if (!in_array($tag, [$expectedTag, $expectedTag . '-prod'], true)) {
+            throw new RuntimeException(
+                'Production release tag must match VERSION: ' . $expectedTag . ' or ' . $expectedTag . '-prod.'
+            );
         }
-        $head = self::git(rtrim($root, '/'), ['rev-parse', '--verify', 'HEAD']);
-        $tagCommit = self::git(rtrim($root, '/'), ['rev-parse', '--verify', 'refs/tags/' . $tag . '^{commit}']);
+        $root = rtrim($root, '/');
+        if (self::git($root, ['cat-file', '-t', 'refs/tags/' . $tag]) !== 'tag') {
+            throw new RuntimeException('Production release tag must be annotated.');
+        }
+        try {
+            self::git($root, ['verify-tag', $tag]);
+        } catch (RuntimeException $exception) {
+            throw new RuntimeException('Production release tag signature verification failed.', 0, $exception);
+        }
+        $head = self::git($root, ['rev-parse', '--verify', 'HEAD']);
+        $tagCommit = self::git($root, ['rev-parse', '--verify', 'refs/tags/' . $tag . '^{commit}']);
         if (!hash_equals($head, $tagCommit)) {
             throw new RuntimeException('Production release tag does not point to the build commit.');
         }

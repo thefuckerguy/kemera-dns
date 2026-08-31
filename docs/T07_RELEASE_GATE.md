@@ -24,7 +24,9 @@ Every JSON and JUnit report records the commit SHA, Git tree hash, `VERSION`,
 `SCHEMA_VERSION`, mandatory-manifest SHA-256, PHP version, database
 engine/version, exact 0.3.42 fixture SHA-256, UTC start/completion timestamps,
 and status. A report without commit/tree identity is retained history at most;
-it is not release evidence.
+it is not release evidence. The collector hashes every original JSON report and
+records that SHA-256 in the matching matrix cell, so final evidence resolves
+the precise report bytes rather than trusting copied aggregate counts.
 
 ## Canonical evidence and build authorization
 
@@ -41,8 +43,10 @@ build:
 - tested, tagged, build and signed release-manifest commit SHAs are identical;
 - the tested tree and build tree are clean and identical.
 
-Production build authorization additionally resolves `refs/tags/v<APP_VERSION>`
-and requires that tag to point to the tested/build commit. A clean but untagged
+Production build authorization additionally resolves the policy tag
+`v<APP_VERSION>` or the one-time non-reused `v<APP_VERSION>-prod`, requires an
+annotated cryptographic signature, runs `git verify-tag`, and requires that tag
+to point to the tested/build commit. A clean but untagged
 commit can pass the developer gate, but cannot be assembled as a production
 artifact.
 
@@ -50,7 +54,7 @@ artifact.
 evidence. The tagged workflow is one hard dependency chain:
 
 ```text
-release-gate -> build -> sign -> publish
+verify signed tag -> full release-gate -> build authorization -> sign -> independent verify/evidence/audit -> publish
 ```
 
 No downstream job runs when a mandatory database cell or evidence collection

@@ -31,6 +31,8 @@ $outputArgument = $argv[2] ?? '';
 $minimumVersion = $argv[3] ?? '';
 $keyId = $argv[4] ?? (string) (getenv('UPDATE_SIGNING_KEY_ID') ?: '');
 $privateKeyFile = $argv[5] ?? (string) (getenv('UPDATE_SIGNING_PRIVATE_KEY_FILE') ?: '');
+$trustLevel = strtolower($argv[6] ?? (string) (getenv('UPDATE_SIGNING_TRUST_LEVEL') ?: ''));
+$releaseTag = trim((string) (getenv('RELEASE_TAG') ?: ''));
 $maxPackageBytes = 50 * 1024 * 1024;
 $maxEntries = 2000;
 $maxIndividualBytes = 16 * 1024 * 1024;
@@ -44,8 +46,9 @@ if (
     || preg_match(ReleaseIdentity::VERSION_PATTERN, $minimumVersion) !== 1
     || $keyId === ''
     || preg_match('/^[A-Za-z0-9._-]{1,96}$/', $keyId) !== 1
+    || ($trustLevel !== '' && !in_array($trustLevel, ReleaseSignature::TRUST_LEVELS, true))
 ) {
-    fwrite(STDERR, "Usage: php bin/make-update.php /path/to/release-source /path/to/update.zip 0.3.42 release-2026 /secure/signing-key.base64\n");
+    fwrite(STDERR, "Usage: php bin/make-update.php /path/to/release-source /path/to/update.zip 0.3.42 release-2026 /secure/signing-key.base64 production\n");
     exit(2);
 }
 
@@ -78,6 +81,8 @@ if ($canonicalPrivateKey === false || ArchivePathPolicy::isContained($sourceDire
     fwrite(STDERR, "Signing key must exist outside the source tree\n");
     exit(2);
 }
+$signingPublicKey = ReleaseSignature::publicKeyFromPrivateFile($canonicalPrivateKey);
+$signingKeyFingerprint = ReleaseSignature::fingerprint($signingPublicKey);
 if (is_link($output) || (file_exists($output) && !is_file($output))) {
     fwrite(STDERR, "Output target must be a regular file path, not a symlink/directory\n");
     exit(2);
@@ -130,6 +135,16 @@ $setZipEntryMetadata = static function (ZipArchive $archive, string $entry, int 
     }
 };
 $testBuild = (string) getenv('VPN_CABINET_RELEASE_TEST_MODE') === '1';
+$trustLevel = $trustLevel !== '' ? $trustLevel : ($testBuild ? 'test' : '');
+if (!$testBuild && $trustLevel !== 'production') {
+    fwrite(STDERR, "Production artifact requires UPDATE_SIGNING_TRUST_LEVEL=production.\n");
+    exit(1);
+}
+if ($testBuild && !in_array($trustLevel, ReleaseSignature::TRUST_LEVELS, true)) {
+    fwrite(STDERR, "Test artifact has an invalid signing trust level.\n");
+    exit(1);
+}
+$releaseTag = $releaseTag !== '' ? $releaseTag : ($testBuild ? 'v' . $appVersion . '-test' : '');
 $gitIdentity = null;
 try {
     $gitIdentity = GitTreeIdentity::capture($sourceDirectory);
@@ -174,7 +189,10 @@ if (!$testBuild) {
         exit(1);
     }
     try {
-        GitTreeIdentity::assertReleaseTag($sourceDirectory, 'v' . $appVersion, $appVersion);
+        if ($releaseTag === '') {
+            throw new RuntimeException('Production artifact requires RELEASE_TAG.');
+        }
+        GitTreeIdentity::assertReleaseTag($sourceDirectory, $releaseTag, $appVersion);
     } catch (Throwable $exception) {
         fwrite(STDERR, $exception->getMessage() . "\n");
         exit(1);
@@ -186,7 +204,7 @@ if (!$testBuild) {
     try {
         $releaseGate = ReleaseGateContract::loadEvidence($releaseGatePath);
         ReleaseGateContract::assertBuildAllowed($releaseGate, [
-            'release' => 'v' . $appVersion,
+            'release' => $releaseTag,
             'commit_sha' => $commitSha,
             'tree_hash' => $treeHash,
             'clean_tree' => true,
@@ -328,9 +346,17 @@ try {
             'SCHEMA_VERSION ' . $schemaVersion . ' не совпадает с latest migration ' . ($latestMigrationVersion ?? '<none>'),
         );
     }
+    $migrationManifest = [];
+    foreach ($migrations as $migration) {
+        $migrationManifest[] = [
+            'path' => $migration,
+            'sha256' => (string) $files[$migration]['sha256'],
+        ];
+    }
     $manifestDigest = ReleaseManifest::digest($files, $appVersion, $schemaVersion);
+    $legacySourceReleaseSha256 = (string) ($mandatoryManifest['release']['legacy_archive_sha256'] ?? '');
     $buildMetadata = [
-        'schema' => 1,
+        'schema' => 2,
         'product' => ReleaseIdentity::PRODUCT,
         'app_version' => $appVersion,
         'schema_version' => $schemaVersion,
@@ -341,10 +367,17 @@ try {
         'clean_tree' => $gitState === 'clean',
         'provenance' => $provenance,
         'manifest_digest' => $manifestDigest,
+        'source_manifest_digest' => $manifestDigest,
+        'tag' => $releaseTag,
         'mandatory_manifest_sha256' => $mandatoryManifestSha256,
         'release_gate_sha256' => $releaseGateSha256,
+        'mandatory_gate_evidence_sha256' => $releaseGateSha256,
+        'legacy_source_release_sha256' => $legacySourceReleaseSha256,
+        'migration_manifest' => $migrationManifest,
         'test_build' => $testBuild,
         'signing_key_id' => $keyId,
+        'signing_key_fingerprint' => $signingKeyFingerprint,
+        'trust_level' => $trustLevel,
     ];
     $metadataJson = CanonicalJson::encode($buildMetadata);
     $files[ReleaseIdentity::METADATA_FILE] = [
@@ -361,9 +394,17 @@ try {
         'schema_version' => $schemaVersion,
         'min_app_version' => $minimumVersion,
         'manifest_digest' => $manifestDigest,
+        'source_manifest_digest' => $manifestDigest,
+        'tag' => $releaseTag,
+        'trust_level' => $trustLevel,
+        'legacy_source_release_sha256' => $legacySourceReleaseSha256,
+        'mandatory_gate_evidence_sha256' => $releaseGateSha256,
+        'signing_key_id' => $keyId,
+        'signing_key_fingerprint' => $signingKeyFingerprint,
         'build' => $buildMetadata,
         'files' => $files,
         'migrations' => $migrations,
+        'migration_manifest' => $migrationManifest,
     ];
     $manifestJson = CanonicalJson::encode($manifest);
     if (strlen($manifestJson) > $maxManifestBytes) {
@@ -463,13 +504,22 @@ try {
         'app_version' => $appVersion,
         'schema_version' => $schemaVersion,
         'key_id' => $keyId,
+        'signing_key_id' => $keyId,
+        'signing_key_fingerprint' => $signingKeyFingerprint,
+        'trust_level' => $trustLevel,
+        'tag' => $releaseTag,
         'issued_at' => $buildTimestamp,
         'commit_sha' => $commitSha,
         'tree_hash' => $treeHash,
         'archive_sha256' => $payloadDigest,
+        'payload_sha256' => $payloadDigest,
         'manifest_digest' => $manifestDigest,
+        'source_manifest_digest' => $manifestDigest,
+        'legacy_source_release_sha256' => $legacySourceReleaseSha256,
         'mandatory_manifest_sha256' => $mandatoryManifestSha256,
         'release_gate_sha256' => $releaseGateSha256,
+        'mandatory_gate_evidence_sha256' => $releaseGateSha256,
+        'migration_manifest' => $migrationManifest,
         'build' => $buildMetadata,
         'manifest' => $manifest,
     ];

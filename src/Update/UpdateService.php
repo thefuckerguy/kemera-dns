@@ -314,6 +314,35 @@ final class UpdateService
                     throw new RuntimeException($identityField . ' в release envelope и manifest не совпадает');
                 }
             }
+            foreach (['tag', 'trust_level', 'source_manifest_digest', 'legacy_source_release_sha256', 'signing_key_id', 'signing_key_fingerprint'] as $identityField) {
+                if (
+                    !hash_equals((string) ($manifest[$identityField] ?? ''), (string) ($release[$identityField] ?? ''))
+                    || !hash_equals((string) ($manifest[$identityField] ?? ''), (string) ($manifest['build'][$identityField] ?? ''))
+                ) {
+                    throw new RuntimeException($identityField . ' в release envelope/manifest/build metadata не совпадает');
+                }
+            }
+            if (
+                !hash_equals((string) ($release['key_id'] ?? ''), (string) ($release['signing_key_id'] ?? ''))
+                || !hash_equals((string) ($release['archive_sha256'] ?? ''), (string) ($release['payload_sha256'] ?? ''))
+                || !hash_equals((string) ($release['manifest_digest'] ?? ''), (string) ($release['source_manifest_digest'] ?? ''))
+                || !hash_equals(
+                    CanonicalJson::encode($manifest['migration_manifest'] ?? null),
+                    CanonicalJson::encode($release['migration_manifest'] ?? null),
+                )
+            ) {
+                throw new RuntimeException('Signed release identity aliases не совпадают');
+            }
+            $manifestGateDigest = $manifest['mandatory_gate_evidence_sha256'] ?? null;
+            $releaseGateDigest = $release['mandatory_gate_evidence_sha256'] ?? null;
+            $buildGateDigest = $manifest['build']['mandatory_gate_evidence_sha256'] ?? null;
+            if (
+                $manifestGateDigest !== $releaseGateDigest
+                || $manifestGateDigest !== $buildGateDigest
+                || (string) ($release['release_gate_sha256'] ?? '') !== (string) ($manifestGateDigest ?? '')
+            ) {
+                throw new RuntimeException('Mandatory gate evidence digest не совпадает');
+            }
             if (!hash_equals(CanonicalJson::encode($manifest['build']), CanonicalJson::encode($release['build'] ?? null))) {
                 throw new RuntimeException('Build metadata в release envelope и manifest не совпадает');
             }
@@ -352,6 +381,7 @@ final class UpdateService
                 $signature,
                 $this->externalKeyringPath(),
                 (int) Config::get('updates.signature_clock_skew_seconds', 300),
+                (string) Config::get('updates.trust_level', 'production'),
             );
             $this->injectFault('publisher_signature_verified');
 
@@ -441,6 +471,13 @@ final class UpdateService
                 $manifest['schema_version'],
                 $manifest['min_app_version'],
                 $manifest['manifest_digest'],
+                $manifest['source_manifest_digest'],
+                $manifest['tag'],
+                $manifest['trust_level'],
+                $manifest['legacy_source_release_sha256'],
+                $manifest['signing_key_id'],
+                $manifest['signing_key_fingerprint'],
+                $manifest['migration_manifest'],
                 $manifest['build'],
                 $manifest['files'],
             )
@@ -454,8 +491,22 @@ final class UpdateService
         foreach (['app_version', 'schema_version', 'min_app_version'] as $versionField) {
             ReleaseIdentity::assertVersion((string) $manifest[$versionField], $versionField);
         }
+        if (
+            !hash_equals((string) $manifest['manifest_digest'], (string) $manifest['source_manifest_digest'])
+            || !in_array((string) $manifest['trust_level'], ReleaseSignature::TRUST_LEVELS, true)
+            || preg_match('/^[A-Za-z0-9._-]{1,96}$/D', (string) $manifest['signing_key_id']) !== 1
+            || preg_match('/^sha256:[a-f0-9]{64}$/D', (string) $manifest['signing_key_fingerprint']) !== 1
+            || (
+                (string) $manifest['trust_level'] === 'production'
+                && preg_match('/^[a-f0-9]{64}$/D', (string) $manifest['legacy_source_release_sha256']) !== 1
+            )
+            || !is_array($manifest['migration_manifest'])
+            || !array_is_list($manifest['migration_manifest'])
+        ) {
+            throw new RuntimeException('Некорректная production identity в manifest обновления');
+        }
         $build = $manifest['build'];
-        if ((int) ($build['schema'] ?? 0) !== 1 || ($build['product'] ?? '') !== self::PRODUCT) {
+        if ((int) ($build['schema'] ?? 0) !== 2 || ($build['product'] ?? '') !== self::PRODUCT) {
             throw new RuntimeException('Некорректный формат build metadata');
         }
         $buildTimestamp = (string) ($build['build_timestamp'] ?? '');
@@ -483,6 +534,13 @@ final class UpdateService
         if (($build['provenance'] ?? '') === 'history_unavailable' && ($commitSha !== null || $build['git_state'] !== 'unavailable')) {
             throw new RuntimeException('History-unavailable provenance требует null commit_sha и unavailable state');
         }
+        if (($manifest['trust_level'] ?? '') === 'production' && (
+            ($build['provenance'] ?? '') !== 'git'
+            || ($build['test_build'] ?? true) !== false
+            || ($build['clean_tree'] ?? null) !== true
+        )) {
+            throw new RuntimeException('Production trust требует clean Git provenance и non-test build');
+        }
         if (($build['provenance'] ?? '') === 'git') {
             if (preg_match('/^[a-f0-9]{40,64}$/D', (string) ($build['tree_hash'] ?? '')) !== 1) {
                 throw new RuntimeException('Некорректный tree_hash');
@@ -493,9 +551,15 @@ final class UpdateService
             $testBuild = ($build['test_build'] ?? false) === true;
             if (!$testBuild && (
                 ($build['clean_tree'] ?? null) !== true
+                || ($build['trust_level'] ?? null) !== 'production'
+                || preg_match('/^v\d+\.\d+\.\d+(?:-prod)?$/D', (string) ($build['tag'] ?? '')) !== 1
                 || preg_match('/^[a-f0-9]{64}$/D', (string) ($build['release_gate_sha256'] ?? '')) !== 1
+                || !hash_equals(
+                    (string) $build['release_gate_sha256'],
+                    (string) ($build['mandatory_gate_evidence_sha256'] ?? '')
+                )
             )) {
-                throw new RuntimeException('Production Git release требует clean tree и release gate digest');
+                throw new RuntimeException('Production Git release нарушает clean/trust/gate contract');
             }
         }
         if (!isset($manifest['files']['VERSION'], $manifest['files']['SCHEMA_VERSION'], $manifest['files'][ReleaseIdentity::METADATA_FILE])) {
@@ -524,6 +588,19 @@ final class UpdateService
         sort($orderedMigrations, SORT_NATURAL);
         if ($migrations !== $orderedMigrations || $migrations !== $packagedMigrations) {
             throw new RuntimeException('Manifest migrations не совпадают с canonical package migration set');
+        }
+        $expectedMigrationManifest = [];
+        foreach ($migrations as $migration) {
+            $expectedMigrationManifest[] = [
+                'path' => (string) $migration,
+                'sha256' => (string) ($manifest['files'][(string) $migration]['sha256'] ?? ''),
+            ];
+        }
+        if (!hash_equals(
+            CanonicalJson::encode($expectedMigrationManifest),
+            CanonicalJson::encode($manifest['migration_manifest']),
+        )) {
+            throw new RuntimeException('Ordered migration manifest/hashes не совпадает с package files');
         }
         $seenMigrations = [];
         $migrationVersions = [];
@@ -579,6 +656,14 @@ final class UpdateService
         }
         foreach (['app_version', 'schema_version'] as $field) {
             if (!hash_equals((string) $manifest[$field], (string) ($manifest['build'][$field] ?? ''))) {
+                throw new RuntimeException('Build metadata ' . $field . ' mismatch');
+            }
+        }
+        foreach (['tag', 'trust_level', 'source_manifest_digest', 'legacy_source_release_sha256', 'signing_key_id', 'signing_key_fingerprint', 'migration_manifest'] as $field) {
+            if (!hash_equals(
+                CanonicalJson::encode($manifest[$field] ?? null),
+                CanonicalJson::encode($manifest['build'][$field] ?? null),
+            )) {
                 throw new RuntimeException('Build metadata ' . $field . ' mismatch');
             }
         }

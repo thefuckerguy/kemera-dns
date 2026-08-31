@@ -165,6 +165,8 @@ jobs:
         if: always()
         with:
           name: release-gate-evidence
-          path: build/release-gate.json
+          path: |
+            build/release-gate.json
+            build/collected/**/*.json
           if-no-files-found: error
           retention-days: 30
